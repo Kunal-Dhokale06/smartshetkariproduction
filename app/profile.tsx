@@ -20,22 +20,35 @@ import { SecondaryButton } from '../components/ui/SecondaryButton';
 import { colors, spacing, fontSize, fontWeight, borderRadius, shadows } from '../theme';
 import { useLanguage } from '../locales/languageContext';
 import { useAuth } from '../data/authStore';
-import { api } from '../services/api';
 
 export default function ProfileScreen() {
   const router = useRouter();
   const { t } = useLanguage();
-  const { user, refreshUser } = useAuth();
+  const { user, updateProfile } = useAuth();
 
   const [isEditing, setIsEditing] = useState(false);
-  const [name, setName] = useState(user?.name || 'Kunal Deshmukh');
-  const [village, setVillage] = useState(user?.village || 'Khadakawadi');
-  const [district, setDistrict] = useState(user?.district || 'Pune');
+  const [name, setName] = useState(user?.name || '');
+  const [village, setVillage] = useState(user?.village || '');
+  const [district, setDistrict] = useState(user?.district || '');
   const [state, setState] = useState(user?.state || 'Maharashtra');
-  const [mobile, setMobile] = useState(user?.phone || '+91 98765 43210');
-  const [email, setEmail] = useState(user?.email || 'kunal.deshmukh@farm.in');
-  const [landArea, setLandArea] = useState(user?.landArea ? `${user.landArea} ${user.landAreaUnit || 'Acre'}` : '7.0 Acre');
+  const [mobile, setMobile] = useState(user?.phone || '');
+  const [email, setEmail] = useState(user?.email || '');
+  const [landArea, setLandArea] = useState(
+    user?.landArea ? `${user.landArea} ${user.landAreaUnit || 'Acre'}` : ''
+  );
   const [isSaving, setIsSaving] = useState(false);
+
+  useEffect(() => {
+    if (user && !isEditing) {
+      setName(user.name || '');
+      setVillage(user.village || '');
+      setDistrict(user.district || '');
+      setState(user.state || 'Maharashtra');
+      setMobile(user.phone || '');
+      setEmail(user.email || '');
+      setLandArea(user.landArea ? `${user.landArea} ${user.landAreaUnit || 'Acre'}` : '');
+    }
+  }, [user, isEditing]);
 
   const getInitials = (fullName: string) => {
     return fullName
@@ -72,15 +85,16 @@ export default function ProfileScreen() {
     setIsSaving(true);
     try {
       const areaNumber = parseFloat(landArea.replace(/[^\d.]/g, '')) || undefined;
-      await api.updateProfile({
+      const unitMatch = landArea.replace(/[\d.\s]/g, '').trim();
+      await updateProfile({
         name: name.trim(),
         village: village.trim(),
         district: district.trim(),
         state: state.trim(),
-        email: email.trim() || undefined,
+        email: email.trim(),
         landArea: areaNumber,
+        ...(unitMatch ? { landAreaUnit: unitMatch } : {}),
       });
-      await refreshUser();
       setIsEditing(false);
       Alert.alert(t('profileUpdatedTitle'), t('profileUpdatedMsg'));
     } catch (err: any) {

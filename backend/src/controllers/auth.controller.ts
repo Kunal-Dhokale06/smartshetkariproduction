@@ -271,7 +271,11 @@ export class AuthController {
 
       for (const field of fields) {
         if (req.body[field] !== undefined) {
-          updateData[field] = req.body[field];
+          if (field === 'email' && typeof req.body[field] === 'string' && req.body[field].trim() === '') {
+            updateData.email = null;
+          } else {
+            updateData[field] = req.body[field];
+          }
         }
       }
 

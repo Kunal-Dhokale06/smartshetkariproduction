@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { api } from '../services/api';
 import en from './en.json';
 import mr from './mr.json';
 import hi from './hi.json';
@@ -49,6 +50,13 @@ export const LanguageProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     AsyncStorage.setItem(STORAGE_KEY, lang).catch((err) => {
       console.warn('[LanguageProvider] Error saving language to storage:', err);
     });
+    api.getToken()
+      .then((token) => {
+        if (token) {
+          api.updateProfile({ language: lang }).catch(() => {});
+        }
+      })
+      .catch(() => {});
   };
 
   const t = (key: TranslationKey): string => {

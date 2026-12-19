@@ -215,6 +215,29 @@ export async function logoutUser(): Promise<void> {
   }
 }
 
+export async function refreshCurrentUser(): Promise<AuthUser | null> {
+  if (!globalToken) return globalUser;
+  try {
+    const freshUser = await api.getMe();
+    if (freshUser) {
+      globalUser = freshUser;
+      await AsyncStorage.setItem(USER_STORAGE_KEY, JSON.stringify(freshUser));
+      notify();
+    }
+  } catch (err: any) {
+    console.warn('[authStore] Error refreshing current user:', err?.message || err);
+  }
+  return globalUser;
+}
+
+export async function updateUserProfile(updates: Partial<AuthUser>): Promise<AuthUser> {
+  const updated = await api.updateProfile(updates);
+  globalUser = { ...(globalUser || {}), ...updated } as AuthUser;
+  await AsyncStorage.setItem(USER_STORAGE_KEY, JSON.stringify(globalUser));
+  notify();
+  return globalUser;
+}
+
 export function useAuth() {
   const [user, setUser] = useState<AuthUser | null>(globalUser);
   const [token, setToken] = useState<string | null>(globalToken);
@@ -243,6 +266,7 @@ export function useAuth() {
     login: loginUser,
     register: registerUser,
     logout: logoutUser,
-    refreshUser: initAuth,
+    updateProfile: updateUserProfile,
+    refreshUser: refreshCurrentUser,
   };
 }

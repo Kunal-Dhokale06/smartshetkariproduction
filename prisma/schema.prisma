@@ -110,6 +110,13 @@ model User {
   notifications   Notification[]
   aiConversations AIConversation[]
 
+  // Community feature relations
+  communityPosts       CommunityPost[]
+  communityComments    CommunityComment[]
+  communityLikes       CommunityLike[]
+  followers            CommunityFollow[]    @relation("CommunityFollowers")
+  following            CommunityFollow[]    @relation("CommunityFollowing")
+
   @@index([phone])
   @@index([district, state])
   @@map("users")
@@ -436,3 +443,75 @@ model Village {
   @@map("villages")
 }
 
+// -----------------------------------------------------------------------------
+// COMMUNITY FEATURE MODELS
+// -----------------------------------------------------------------------------
+
+enum CommunityMediaType {
+  IMAGE
+  VIDEO
+}
+
+model CommunityPost {
+  id          String             @id @default(uuid()) @db.Uuid
+  userId      String             @db.Uuid
+  user        User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  caption     String?            @db.Text
+  mediaUrl    String?
+  mediaType   CommunityMediaType @default(IMAGE)
+  likesCount  Int                @default(0)
+  createdAt   DateTime           @default(now())
+  updatedAt   DateTime           @updatedAt
+
+  comments    CommunityComment[]
+  likes       CommunityLike[]
+
+  @@index([userId])
+  @@index([createdAt])
+  @@map("community_posts")
+}
+
+model CommunityComment {
+  id        String         @id @default(uuid()) @db.Uuid
+  userId    String         @db.Uuid
+  user      User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  postId    String         @db.Uuid
+  post      CommunityPost  @relation(fields: [postId], references: [id], onDelete: Cascade)
+
+  content   String         @db.Text
+  createdAt DateTime       @default(now())
+
+  @@index([postId])
+  @@index([userId])
+  @@map("community_comments")
+}
+
+model CommunityLike {
+  id        String         @id @default(uuid()) @db.Uuid
+  userId    String         @db.Uuid
+  user      User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  postId    String         @db.Uuid
+  post      CommunityPost  @relation(fields: [postId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime       @default(now())
+
+  @@unique([userId, postId])
+  @@index([postId])
+  @@map("community_likes")
+}
+
+model CommunityFollow {
+  id          String   @id @default(uuid()) @db.Uuid
+  followerId  String   @db.Uuid
+  follower    User     @relation("CommunityFollowers", fields: [followerId], references: [id], onDelete: Cascade)
+  followingId String   @db.Uuid
+  following   User     @relation("CommunityFollowing", fields: [followingId], references: [id], onDelete: Cascade)
+
+  createdAt   DateTime @default(now())
+
+  @@unique([followerId, followingId])
+  @@index([followerId])
+  @@index([followingId])
+  @@map("community_follows")
+}

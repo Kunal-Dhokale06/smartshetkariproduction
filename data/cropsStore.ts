@@ -2,6 +2,9 @@ import { useState, useEffect } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Crop } from '../types';
 import { api } from '../services/api';
+import { PendingSyncQueue, isLocalTempId } from './syncUtils';
+
+const cropSyncQueue = new PendingSyncQueue<Crop>('crops');
 
 let currentUserId: string | null = null;
 let globalCrops: Crop[] = [];
@@ -39,6 +42,7 @@ export async function resetCropsForUser(userId?: string | null, clearAll = false
   const key = getStorageKey(currentUserId);
 
   if (clearAll) {
+    await cropSyncQueue.setUser(currentUserId, true);
     if (currentUserId) {
       await AsyncStorage.removeItem(key).catch(() => {});
     }
@@ -50,6 +54,8 @@ export async function resetCropsForUser(userId?: string | null, clearAll = false
     notifyCropsListeners();
     return;
   }
+
+  await cropSyncQueue.setUser(currentUserId, false);
 
   // 1. Read cached crops immediately (fast cache-first, works for both registered user and guest)
   try {
@@ -97,6 +103,20 @@ export async function syncWithBackend(force = false): Promise<void> {
       notifyCropsListeners();
     }
 
+    // Push any offline/unsynced local crops & queued mutations before pulling remote state
+    if (currentUserId) {
+      globalCrops = await cropSyncQueue.flushCreates(globalCrops, async (temp) => {
+        const { id: _id, isDeleted: _del, deletedAt: _delAt, ...payload } = temp;
+        const created = await api.createCrop(payload);
+        return { ...created, isDeleted: false };
+      });
+      await cropSyncQueue.flushMutations(
+        (id, patch) => api.updateCrop(id, patch),
+        (id) => api.deleteCrop(id)
+      );
+      persistCrops();
+    }
+
     const [remoteActive, remoteTrash] = await Promise.all([
       api.getCrops().catch(() => null),
       api.getDeletedCrops().catch(() => [] as Crop[]),
@@ -109,13 +129,16 @@ export async function syncWithBackend(force = false): Promise<void> {
 
       // 1. Keep offline-only (temp ID) crops from local store
       globalCrops.forEach((c) => {
-        if (c.id && c.id.startsWith('c_')) {
+        if (c.id && isLocalTempId(c.id)) {
           mergedMap.set(c.id, c);
         }
       });
 
       // 2. Add remote active crops — EXCEPT those recently deleted locally (optimistic delete)
-      const activeWithFlags = remoteActive.map((c) => ({ ...c, isDeleted: false }));
+      const activeWithFlags = cropSyncQueue.mergeWithRemote(
+        remoteActive.map((c) => ({ ...c, isDeleted: false })),
+        []
+      );
       activeWithFlags.forEach((c) => {
         const deletedAt = recentlyDeletedCropIds.get(c.id);
         const isRecentlyDeleted = Boolean(deletedAt && currentTime - deletedAt < 60_000);
@@ -227,7 +250,7 @@ export function getDeletedCropIds(): Set<string> {
   return ids;
 }
 
-export function addCrop(newCrop: Omit<Crop, 'id'>): Crop {
+export async function addCrop(newCrop: Omit<Crop, 'id'>): Promise<Crop> {
   const tempId = `c_${Date.now()}`;
   const localCrop: Crop = {
     ...newCrop,
@@ -240,18 +263,18 @@ export function addCrop(newCrop: Omit<Crop, 'id'>): Crop {
   persistCrops();
   notifyCropsListeners();
 
-  // 2. Sync to backend
-  api.createCrop(newCrop)
-    .then((serverCrop) => {
-      globalCrops = globalCrops.map((c) => (c.id === tempId ? { ...serverCrop, isDeleted: false } : c));
-      persistCrops();
-      notifyCropsListeners();
-    })
-    .catch((err) => {
-      console.warn('Backend crop creation failed:', err?.message || err);
-    });
-
-  return localCrop;
+  // 2. Sync to backend database
+  try {
+    const serverCrop = await api.createCrop(newCrop);
+    const synced = { ...serverCrop, isDeleted: false };
+    globalCrops = globalCrops.map((c) => (c.id === tempId ? synced : c));
+    persistCrops();
+    notifyCropsListeners();
+    return synced;
+  } catch (err: any) {
+    console.warn('Backend crop creation queued for retry:', err?.message || err);
+    return localCrop;
+  }
 }
 
 export function updateCrop(id: string, updates: Partial<Crop>) {
@@ -260,10 +283,18 @@ export function updateCrop(id: string, updates: Partial<Crop>) {
   persistCrops();
   notifyCropsListeners();
 
-  // 2. Sync to backend
-  api.updateCrop(id, updates).catch((err) => {
-    console.warn('Backend crop update deferred:', err?.message || err);
-  });
+  // If this crop hasn't synced to backend yet, local state holds the latest fields for flushCreates
+  if (isLocalTempId(id)) {
+    return;
+  }
+
+  // 2. Sync to backend (queue for retry if offline)
+  api.updateCrop(id, updates)
+    .then(() => cropSyncQueue.clearUpdate(id))
+    .catch((err) => {
+      cropSyncQueue.recordUpdate(id, updates);
+      console.warn('Backend crop update queued for retry:', err?.message || err);
+    });
 }
 
 /**
@@ -272,6 +303,14 @@ export function updateCrop(id: string, updates: Partial<Crop>) {
  * They are hidden from UI via getDeletedCropIds() filtering in expensesStore/salesStore.
  */
 export function deleteCrop(id: string) {
+  // If crop only existed locally offline, remove immediately without calling backend
+  if (isLocalTempId(id)) {
+    globalCrops = globalCrops.filter((c) => c.id !== id);
+    persistCrops();
+    notifyCropsListeners();
+    return;
+  }
+
   const nowISO = new Date().toISOString();
 
   // Track as recently deleted — prevents backend sync from re-adding as active for 60s
@@ -289,11 +328,13 @@ export function deleteCrop(id: string) {
   lastSyncTime = 0;
   api.deleteCrop(id)
     .then(() => {
+      cropSyncQueue.clearDelete(id);
       // Backend confirmed — force re-sync to get accurate trash list
       return syncWithBackend(true);
     })
     .catch((err) => {
-      console.warn('Backend crop deletion deferred:', err?.message || err);
+      cropSyncQueue.recordDelete(id);
+      console.warn('Backend crop deletion queued for retry:', err?.message || err);
     });
 }
 

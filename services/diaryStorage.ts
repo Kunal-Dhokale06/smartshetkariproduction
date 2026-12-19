@@ -2,6 +2,9 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { DiaryNote } from '../types';
 import { api } from './api';
 import { getDeletedCropNames, getDeletedCropIds, subscribeToCrops } from '../data/cropsStore';
+import { PendingSyncQueue, isLocalTempId } from '../data/syncUtils';
+
+const diarySyncQueue = new PendingSyncQueue<DiaryNote>('diary');
 
 let currentUserId: string | null = null;
 let inMemoryNotes: DiaryNote[] = [];
@@ -74,6 +77,7 @@ export async function resetDiaryForUser(userId?: string | null, clearAll = false
   const key = getStorageKey(currentUserId);
 
   if (clearAll) {
+    await diarySyncQueue.setUser(currentUserId, true);
     if (currentUserId) {
       await AsyncStorage.removeItem(key).catch(() => {});
     }
@@ -81,6 +85,8 @@ export async function resetDiaryForUser(userId?: string | null, clearAll = false
     notifyDiaryListeners();
     return;
   }
+
+  await diarySyncQueue.setUser(currentUserId, false);
 
   // 1. Read cached diary notes immediately (fast cache-first, works for both user and guest)
   try {
@@ -110,6 +116,30 @@ export async function syncDiaryWithBackend(force = false): Promise<DiaryNote[]> 
   }
 
   try {
+    if (currentUserId) {
+      inMemoryNotes = await diarySyncQueue.flushCreates(inMemoryNotes, async (temp) => {
+        const created = await api.createDiaryNote({
+          content: temp.content,
+          crop: temp.crop,
+          date: temp.date,
+          source: temp.source,
+        });
+        return {
+          id: created.id,
+          content: created.content ?? temp.content,
+          crop: created.crop || temp.crop || 'General',
+          date: created.date ?? temp.date,
+          source: created.source || temp.source || 'text',
+          createdAt: created.createdAt ? new Date(created.createdAt).getTime() : temp.createdAt,
+        };
+      });
+      await diarySyncQueue.flushMutations(
+        (id, patch) => api.updateDiaryNote(id, patch),
+        (id) => api.deleteDiaryNote(id)
+      );
+      await saveAllDiaryNotes(inMemoryNotes);
+    }
+
     const res = await api.getDiaryNotes();
     if (res && Array.isArray(res.items)) {
       lastDiarySyncTime = Date.now();
@@ -122,11 +152,11 @@ export async function syncDiaryWithBackend(force = false): Promise<DiaryNote[]> 
         source: item.source || 'text',
         createdAt: item.createdAt ? new Date(item.createdAt).getTime() : Date.now(),
       }));
-      inMemoryNotes = mappedNotes;
+      inMemoryNotes = diarySyncQueue.mergeWithRemote(mappedNotes, inMemoryNotes);
       const key = getStorageKey(currentUserId);
-      await AsyncStorage.setItem(key, JSON.stringify(mappedNotes));
+      await AsyncStorage.setItem(key, JSON.stringify(inMemoryNotes));
       notifyDiaryListeners();
-      return getActiveDiaryNotes(mappedNotes);
+      return getActiveDiaryNotes(inMemoryNotes);
     }
   } catch (error: any) {
     console.warn('[diaryStorage] Backend sync deferred:', error?.message || error);
@@ -184,13 +214,22 @@ export async function saveDiaryNote(
     );
     await saveAllDiaryNotes(updatedNotes);
 
-    // Background sync to backend
-    api.updateDiaryNote(noteData.id, {
+    const updatePayload = {
       content: noteData.content,
       crop: noteData.crop,
       date: noteData.date,
       source: noteData.source,
-    }).catch((err) => console.warn('[diaryStorage] Note update deferred:', err?.message || err));
+    };
+
+    if (!isLocalTempId(noteData.id)) {
+      try {
+        await api.updateDiaryNote(noteData.id, updatePayload);
+        diarySyncQueue.clearUpdate(noteData.id);
+      } catch (err: any) {
+        diarySyncQueue.recordUpdate(noteData.id, updatePayload);
+        console.warn('[diaryStorage] Note update queued for retry:', err?.message || err);
+      }
+    }
 
     return updatedNotes.find((n) => n.id === noteData.id)!;
   } else {
@@ -207,19 +246,25 @@ export async function saveDiaryNote(
     const updatedNotes = [newNote, ...existingNotes];
     await saveAllDiaryNotes(updatedNotes);
 
-    // Background create on backend
-    api.createDiaryNote({
-      content: noteData.content,
-      crop: noteData.crop,
-      date: noteData.date,
-      source: noteData.source,
-    }).then((created) => {
+    // Persist on backend database (falls back to offline queue if unreachable)
+    try {
+      const created = await api.createDiaryNote({
+        content: noteData.content,
+        crop: noteData.crop,
+        date: noteData.date,
+        source: noteData.source,
+      });
       if (created && created.id) {
-        inMemoryNotes = (inMemoryNotes || []).map((n) => (n.id === tempId ? { ...n, id: created.id } : n));
+        const syncedNote: DiaryNote = { ...newNote, id: created.id };
+        inMemoryNotes = (inMemoryNotes || []).map((n) => (n.id === tempId ? syncedNote : n));
         const key = getStorageKey(currentUserId);
-        AsyncStorage.setItem(key, JSON.stringify(inMemoryNotes)).catch(() => {});
+        await AsyncStorage.setItem(key, JSON.stringify(inMemoryNotes)).catch(() => {});
+        notifyDiaryListeners();
+        return syncedNote;
       }
-    }).catch((err) => console.warn('[diaryStorage] Note creation deferred:', err?.message || err));
+    } catch (err: any) {
+      console.warn('[diaryStorage] Note creation queued for retry:', err?.message || err);
+    }
 
     return newNote;
   }
@@ -230,6 +275,15 @@ export async function deleteDiaryNote(id: string): Promise<void> {
   const updatedNotes = existingNotes.filter((n) => n.id !== id);
   await saveAllDiaryNotes(updatedNotes);
 
-  // Background delete on backend
-  api.deleteDiaryNote(id).catch((err) => console.warn('[diaryStorage] Note deletion deferred:', err?.message || err));
+  if (isLocalTempId(id)) {
+    return;
+  }
+
+  // Background delete on backend (queue for retry if offline)
+  api.deleteDiaryNote(id)
+    .then(() => diarySyncQueue.clearDelete(id))
+    .catch((err) => {
+      diarySyncQueue.recordDelete(id);
+      console.warn('[diaryStorage] Note deletion queued for retry:', err?.message || err);
+    });
 }

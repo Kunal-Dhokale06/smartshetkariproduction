@@ -109,6 +109,7 @@ export default function AddCropScreen() {
   const [areaUnit, setAreaUnit] = useState('Acre');
   const [expectedHarvestDate, setExpectedHarvestDate] = useState('');
   const [notes, setNotes] = useState('');
+  const [isSaving, setIsSaving] = useState(false);
   const [errors, setErrors] = useState<{ cropName?: string; area?: string }>({});
 
   const [dropdownOpen, setDropdownOpen] = useState(false);
@@ -125,7 +126,8 @@ export default function AddCropScreen() {
   const selectedMeta = cropName ? getCropMeta(cropName) : null;
   const SelectedIcon = selectedMeta ? selectedMeta.icon : Sprout;
 
-  const handleSave = () => {
+  const handleSave = async () => {
+    if (isSaving) return;
     const newErrors: { cropName?: string; area?: string } = {};
     if (!cropName.trim()) {
       newErrors.cropName = t('valSelectOrEnterCrop');
@@ -139,15 +141,23 @@ export default function AddCropScreen() {
       return;
     }
 
-    addCrop({
-      name: cropName.trim(),
-      sowingDate: sowingDate.trim() || getTodayFormatted(),
-      area: `${area.trim()} ${areaUnit}`,
-      status: 'Growing',
-      iconName: 'wheat',
-    });
-
-    handleClose();
+    setIsSaving(true);
+    try {
+      await addCrop({
+        name: cropName.trim(),
+        sowingDate: sowingDate.trim() || getTodayFormatted(),
+        area: `${area.trim()} ${areaUnit}`,
+        areaUnit,
+        season: cropType,
+        expectedHarvestDate: expectedHarvestDate.trim() || undefined,
+        notes: notes.trim() || undefined,
+        status: 'Growing',
+        iconName: 'wheat',
+      });
+      handleClose();
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   const handleClose = () => {
@@ -342,6 +352,7 @@ export default function AddCropScreen() {
             <PrimaryButton
               title={t('save')}
               onPress={handleSave}
+              loading={isSaving}
               style={styles.actionCol}
             />
           </View>

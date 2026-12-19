@@ -46,6 +46,7 @@ export default function AddSaleScreen() {
   const [marketName, setMarketName]     = useState('Pune APMC Market');
   const [date, setDate]                 = useState(getTodayString());
   const [notes, setNotes]               = useState('');
+  const [isSaving, setIsSaving]         = useState(false);
   const [errors, setErrors]             = useState<Record<string, string>>({});
 
   const handleClose = () => {
@@ -88,8 +89,8 @@ export default function AddSaleScreen() {
   const clearError = (field: string) =>
     setErrors((prev) => { const e = { ...prev }; delete e[field]; return e; });
 
-  const handleSave = () => {
-    if (!validate()) return;
+  const handleSave = async () => {
+    if (isSaving || !validate()) return;
 
     const matchedCrop = activeCrops.find(
       (c: any) => c.name.trim().toLowerCase() === cropName.trim().toLowerCase()
@@ -97,18 +98,22 @@ export default function AddSaleScreen() {
     const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     const validCropId = matchedCrop?.id && UUID_REGEX.test(matchedCrop.id) ? matchedCrop.id : undefined;
 
-    addSale({
-      cropName:     cropName.trim(),
-      cropId:       validCropId,
-      quantity:     numQty,
-      unit,
-      pricePerUnit: numPrice,
-      marketName:   marketName.trim(),
-      totalAmount:  calculatedTotal,
-      date:         date.trim() || getTodayString(),
-    });
-
-    handleClose();
+    setIsSaving(true);
+    try {
+      await addSale({
+        cropName:     cropName.trim(),
+        cropId:       validCropId,
+        quantity:     numQty,
+        unit,
+        pricePerUnit: numPrice,
+        marketName:   marketName.trim(),
+        totalAmount:  calculatedTotal,
+        date:         date.trim() || getTodayString(),
+      });
+      handleClose();
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   // If no active crops registered, block and prompt to add crop first
@@ -273,6 +278,7 @@ export default function AddSaleScreen() {
             <PrimaryButton
               title={t('save')}
               onPress={handleSave}
+              loading={isSaving}
               style={styles.btnHalf}
             />
           </View>

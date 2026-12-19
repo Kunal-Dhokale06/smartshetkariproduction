@@ -50,6 +50,7 @@ export default function AddExpenseScreen() {
   const [crop, setCrop] = useState(crops.length > 0 ? crops[0].name : '');
   const [date, setDate] = useState(getTodayString());
   const [notes, setNotes] = useState('');
+  const [isSaving, setIsSaving] = useState(false);
   const [errors, setErrors] = useState<{ title?: string; amount?: string; crop?: string }>({});
 
   useEffect(() => {
@@ -68,8 +69,8 @@ export default function AddExpenseScreen() {
     return Object.keys(newErrors).length === 0;
   };
 
-  const handleSave = () => {
-    if (!validate()) return;
+  const handleSave = async () => {
+    if (isSaving || !validate()) return;
 
     const matchedCrop = crops.find(
       (c) => c.name.trim().toLowerCase() === crop.trim().toLowerCase()
@@ -77,16 +78,20 @@ export default function AddExpenseScreen() {
     const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     const validCropId = matchedCrop?.id && UUID_REGEX.test(matchedCrop.id) ? matchedCrop.id : undefined;
 
-    addExpense({
-      title: title.trim(),
-      amount: parseFloat(amount.trim()),
-      category,
-      crop: crop.trim(),
-      cropId: validCropId,
-      date: date.trim() || getTodayString(),
-    });
-
-    handleClose();
+    setIsSaving(true);
+    try {
+      await addExpense({
+        title: title.trim(),
+        amount: parseFloat(amount.trim()),
+        category,
+        crop: crop.trim(),
+        cropId: validCropId,
+        date: date.trim() || getTodayString(),
+      });
+      handleClose();
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   const handleClose = () => {
@@ -275,6 +280,7 @@ export default function AddExpenseScreen() {
             <PrimaryButton
               title={t('save')}
               onPress={handleSave}
+              loading={isSaving}
               style={styles.btnHalf}
             />
           </View>

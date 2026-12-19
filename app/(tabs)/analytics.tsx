@@ -11,88 +11,89 @@ import { useSalesStore } from '../../data/salesStore';
 import { formatCurrency, safeNavigate } from '../../utils';
 
 const FILTER_KEYS = [
-  { labelKey: 'thisWeek', text: 'This Week', multiplier: 0.25 },
-  { labelKey: 'thisMonth', text: 'This Month', multiplier: 1 },
-  { labelKey: 'threeMonths', text: '3 Months', multiplier: 2.8 },
-  { labelKey: 'sixMonths', text: '6 Months', multiplier: 5.5 },
-  { labelKey: 'oneYear', text: '1 Year', multiplier: 11.2 },
+  { labelKey: 'thisWeek', text: 'This Week', days: 7 },
+  { labelKey: 'thisMonth', text: 'This Month', days: 30 },
+  { labelKey: 'threeMonths', text: '3 Months', days: 90 },
+  { labelKey: 'sixMonths', text: '6 Months', days: 180 },
+  { labelKey: 'oneYear', text: '1 Year', days: 365 },
 ] as const;
+
+const MONTH_KEYS = [
+  'janShort', 'febShort', 'marShort', 'aprShort', 'mayShort', 'junShort',
+  'julShort', 'augShort', 'sepShort', 'octShort', 'novShort', 'decShort',
+] as const;
+
+function parseRecordDate(dateStr?: string): Date | null {
+  if (!dateStr) return null;
+  const parsed = new Date(dateStr);
+  return isNaN(parsed.getTime()) ? null : parsed;
+}
 
 export default function AnalyticsScreen() {
   const router = useRouter();
   const { t } = useLanguage();
-  const { expenses, totalExpense } = useExpensesStore();
-  const { sales, totalSalesAmount } = useSalesStore();
+  const { expenses } = useExpensesStore();
+  const { sales } = useSalesStore();
 
   const [selectedFilter, setSelectedFilter] = useState('This Month');
 
-  const currentMultiplier = useMemo(
-    () => FILTER_KEYS.find((f) => f.text === selectedFilter)?.multiplier || 1,
+  const activeDays = useMemo(
+    () => FILTER_KEYS.find((f) => f.text === selectedFilter)?.days || 30,
     [selectedFilter]
   );
 
-  const displayRevenue = useMemo(
-    () => Math.round(totalSalesAmount * currentMultiplier),
-    [totalSalesAmount, currentMultiplier]
-  );
-  const displayExpenses = useMemo(
-    () => Math.round(totalExpense * currentMultiplier),
-    [totalExpense, currentMultiplier]
-  );
-  const displayProfit = useMemo(
-    () => Math.max(0, displayRevenue - displayExpenses),
-    [displayRevenue, displayExpenses]
-  );
-  const marginPercentage = useMemo(
-    () => (displayRevenue > 0 ? Math.round((displayProfit / displayRevenue) * 100) : 0),
-    [displayProfit, displayRevenue]
-  );
+  const { displayRevenue, displayExpenses, displayProfit, marginPercentage } = useMemo(() => {
+    const cutoff = Date.now() - activeDays * 24 * 60 * 60 * 1000;
+    const filterInRange = <T extends { date?: string }>(items: T[]) =>
+      items.filter((item) => {
+        const d = parseRecordDate(item.date);
+        return d ? d.getTime() >= cutoff : true;
+      });
 
-  // Compute actual monthly sums from the farmer's real records
+    const rev = filterInRange(sales).reduce((sum, s) => sum + (Number(s.totalAmount) || 0), 0);
+    const exp = filterInRange(expenses).reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
+    const prof = Math.max(0, rev - exp);
+    const margin = rev > 0 ? Math.round((prof / rev) * 100) : 0;
+
+    return {
+      displayRevenue: Math.round(rev),
+      displayExpenses: Math.round(exp),
+      displayProfit: Math.round(prof),
+      marginPercentage: margin,
+    };
+  }, [sales, expenses, activeDays]);
+
+  // Compute rolling 6-month sums from the farmer's real records
   const { salesData, expensesData, maxSales, maxExpenses, totalSalesSeries, totalExpensesSeries } = useMemo(() => {
-    const months = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
-    
-    const computeMonthly = (items: Array<{ date: string; amount?: number; totalAmount?: number }>) => {
-      const map: Record<string, number> = { jan: 0, feb: 0, mar: 0, apr: 0, may: 0 };
+    const now = new Date();
+    const buckets: Array<{ year: number; monthIdx: number; monthKey: typeof MONTH_KEYS[number] }> = [];
+    for (let offset = 5; offset >= 0; offset--) {
+      const d = new Date(now.getFullYear(), now.getMonth() - offset, 1);
+      buckets.push({
+        year: d.getFullYear(),
+        monthIdx: d.getMonth(),
+        monthKey: MONTH_KEYS[d.getMonth()],
+      });
+    }
+
+    const computeMonthly = (items: Array<{ date?: string; amount?: number; totalAmount?: number }>) => {
+      const sums = new Array(buckets.length).fill(0);
       items.forEach((item) => {
-        const val = Number(item.amount || item.totalAmount || 0);
-        const dStr = (item.date || '').toLowerCase();
-        for (const m of months.slice(0, 5)) {
-          if (dStr.includes(m)) {
-            map[m] = (map[m] || 0) + val;
-            return;
-          }
-        }
-        const parsed = new Date(item.date);
-        if (!isNaN(parsed.getTime())) {
-          const mIdx = parsed.getMonth();
-          if (mIdx < 5) {
-            const mKey = months[mIdx];
-            map[mKey] = (map[mKey] || 0) + val;
-          }
+        const val = Number(item.amount ?? item.totalAmount ?? 0);
+        const parsed = parseRecordDate(item.date);
+        if (!parsed) return;
+        const idx = buckets.findIndex(
+          (b) => b.year === parsed.getFullYear() && b.monthIdx === parsed.getMonth()
+        );
+        if (idx !== -1) {
+          sums[idx] += val;
         }
       });
-      return map;
+      return buckets.map((b, i) => ({ monthKey: b.monthKey, amount: Math.round(sums[i]) }));
     };
 
-    const sMonths = computeMonthly(sales);
-    const eMonths = computeMonthly(expenses);
-
-    const sData = [
-      { monthKey: 'janShort' as const, amount: sMonths.jan },
-      { monthKey: 'febShort' as const, amount: sMonths.feb },
-      { monthKey: 'marShort' as const, amount: sMonths.mar },
-      { monthKey: 'aprShort' as const, amount: sMonths.apr },
-      { monthKey: 'mayShort' as const, amount: sMonths.may || Math.round(totalSalesAmount) },
-    ];
-
-    const eData = [
-      { monthKey: 'janShort' as const, amount: eMonths.jan },
-      { monthKey: 'febShort' as const, amount: eMonths.feb },
-      { monthKey: 'marShort' as const, amount: eMonths.mar },
-      { monthKey: 'aprShort' as const, amount: eMonths.apr },
-      { monthKey: 'mayShort' as const, amount: eMonths.may || Math.round(totalExpense) },
-    ];
+    const sData = computeMonthly(sales);
+    const eData = computeMonthly(expenses);
 
     const mSales = Math.max(...sData.map((d) => d.amount), 1000);
     const mExpenses = Math.max(...eData.map((d) => d.amount), 1000);
@@ -107,7 +108,7 @@ export default function AnalyticsScreen() {
       totalSalesSeries: tSales,
       totalExpensesSeries: tExpenses,
     };
-  }, [sales, expenses, totalSalesAmount, totalExpense]);
+  }, [sales, expenses]);
 
   return (
     <View style={styles.container}>

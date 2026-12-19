@@ -3,6 +3,9 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Sale } from '../types';
 import { api } from '../services/api';
 import { getDeletedCropNames, getDeletedCropIds, subscribeToCrops } from './cropsStore';
+import { PendingSyncQueue, isLocalTempId } from './syncUtils';
+
+const saleSyncQueue = new PendingSyncQueue<Sale>('sales');
 
 let currentUserId: string | null = null;
 let globalSales: Sale[] = [];
@@ -43,6 +46,7 @@ export async function resetSalesForUser(userId?: string | null, clearAll = false
   const key = getStorageKey(currentUserId);
 
   if (clearAll) {
+    await saleSyncQueue.setUser(currentUserId, true);
     if (currentUserId) {
       await AsyncStorage.removeItem(key).catch(() => {});
     }
@@ -51,6 +55,8 @@ export async function resetSalesForUser(userId?: string | null, clearAll = false
     notifySalesListeners();
     return;
   }
+
+  await saleSyncQueue.setUser(currentUserId, false);
 
   // 1. Read cached sales immediately (fast cache-first, works for both user and guest)
   try {
@@ -86,10 +92,22 @@ export async function syncWithBackend(force = false): Promise<void> {
       notifySalesListeners();
     }
 
+    if (currentUserId) {
+      globalSales = await saleSyncQueue.flushCreates(globalSales, async (temp) => {
+        const { id: _id, ...payload } = temp;
+        return api.createSale(payload);
+      });
+      await saleSyncQueue.flushMutations(
+        (id, patch) => api.updateSale(id, patch),
+        (id) => api.deleteSale(id)
+      );
+      persistSales();
+    }
+
     const result = await api.getSales();
     if (result && Array.isArray(result.items)) {
       lastSyncTime = Date.now();
-      globalSales = result.items;
+      globalSales = saleSyncQueue.mergeWithRemote(result.items, globalSales);
       persistSales();
       globalError = null;
     }
@@ -143,7 +161,7 @@ export function purgeSalesForCrop(cropId?: string, cropName?: string) {
   notifySalesListeners();
 }
 
-export function addSale(newSale: Omit<Sale, 'id'>): Sale {
+export async function addSale(newSale: Omit<Sale, 'id'>): Promise<Sale> {
   const tempId = `s_${Date.now()}`;
   const localSale: Sale = {
     ...newSale,
@@ -155,20 +173,18 @@ export function addSale(newSale: Omit<Sale, 'id'>): Sale {
   persistSales();
   notifySalesListeners();
 
-  // 2. Sync to backend
-  api.createSale(newSale)
-    .then((serverSale) => {
-      globalSales = globalSales.map((s) =>
-        s.id === tempId ? { ...serverSale, id: serverSale.id } : s
-      );
-      persistSales();
-      notifySalesListeners();
-    })
-    .catch((err) => {
-      console.warn('Backend sale creation deferred:', err?.message || err);
-    });
-
-  return localSale;
+  // 2. Sync to backend database
+  try {
+    const serverSale = await api.createSale(newSale);
+    const synced = { ...serverSale, id: serverSale.id };
+    globalSales = globalSales.map((s) => (s.id === tempId ? synced : s));
+    persistSales();
+    notifySalesListeners();
+    return synced;
+  } catch (err: any) {
+    console.warn('Backend sale creation queued for retry:', err?.message || err);
+    return localSale;
+  }
 }
 
 export function updateSale(id: string, updates: Partial<Sale>) {
@@ -177,10 +193,17 @@ export function updateSale(id: string, updates: Partial<Sale>) {
   persistSales();
   notifySalesListeners();
 
-  // 2. Sync to backend
-  api.updateSale(id, updates).catch((err) => {
-    console.warn('Backend sale update deferred:', err?.message || err);
-  });
+  if (isLocalTempId(id)) {
+    return;
+  }
+
+  // 2. Sync to backend (queue for retry if offline)
+  api.updateSale(id, updates)
+    .then(() => saleSyncQueue.clearUpdate(id))
+    .catch((err) => {
+      saleSyncQueue.recordUpdate(id, updates);
+      console.warn('Backend sale update queued for retry:', err?.message || err);
+    });
 }
 
 export function deleteSale(id: string) {
@@ -189,10 +212,17 @@ export function deleteSale(id: string) {
   persistSales();
   notifySalesListeners();
 
-  // 2. Sync to backend
-  api.deleteSale(id).catch((err) => {
-    console.warn('Backend sale deletion deferred:', err?.message || err);
-  });
+  if (isLocalTempId(id)) {
+    return;
+  }
+
+  // 2. Sync to backend (queue for retry if offline)
+  api.deleteSale(id)
+    .then(() => saleSyncQueue.clearDelete(id))
+    .catch((err) => {
+      saleSyncQueue.recordDelete(id);
+      console.warn('Backend sale deletion queued for retry:', err?.message || err);
+    });
 }
 
 export function useSalesStore() {

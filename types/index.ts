@@ -5,6 +5,10 @@ export interface Crop {
   name: string;
   sowingDate: string;
   area: string;
+  areaUnit?: string;
+  season?: string;
+  expectedHarvestDate?: string;
+  notes?: string;
   status: CropStatus;
   iconName: string;
   isDeleted?: boolean;

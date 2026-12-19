@@ -15,6 +15,10 @@ const envSchema = z.object({
   RATE_LIMIT_WINDOW_MS: z.string().default('900000').transform((val) => parseInt(val, 10)),
   RATE_LIMIT_MAX_REQUESTS: z.string().default('100').transform((val) => parseInt(val, 10)),
   GEMINI_API_KEY: z.string().optional().default(''),
+  AWS_S3_BUCKET: z.string().optional().default(''),
+  AWS_REGION: z.string().optional().default('ap-south-1'),
+  AWS_ACCESS_KEY_ID: z.string().optional().default(''),
+  AWS_SECRET_ACCESS_KEY: z.string().optional().default(''),
 });
 
 const _env = envSchema.safeParse(process.env);

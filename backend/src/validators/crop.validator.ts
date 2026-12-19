@@ -1,5 +1,21 @@
 import { z } from 'zod';
 
+const normalizeSeason = (val: string) => {
+  const normalized = val.toUpperCase().replace(/[\s-]/g, '_');
+  if (['KHARIF', 'RABI', 'ZAID', 'YEAR_ROUND'].includes(normalized)) {
+    return normalized as 'KHARIF' | 'RABI' | 'ZAID' | 'YEAR_ROUND';
+  }
+  return 'KHARIF';
+};
+
+const normalizeStatus = (val: string) => {
+  const normalized = val.toUpperCase();
+  if (['GROWING', 'HARVESTED', 'FAILED', 'PLANNED'].includes(normalized)) {
+    return normalized as 'GROWING' | 'HARVESTED' | 'FAILED' | 'PLANNED';
+  }
+  return 'GROWING';
+};
+
 export const createCropSchema = z.object({
   body: z.object({
     name: z
@@ -19,26 +35,8 @@ export const createCropSchema = z.object({
         message: 'Area must be a valid positive number',
       }),
     areaUnit: z.string().default('Acre'),
-    season: z
-      .string()
-      .transform((val) => {
-        const normalized = val.toUpperCase().replace(/[\s-]/g, '_');
-        if (['KHARIF', 'RABI', 'ZAID', 'YEAR_ROUND'].includes(normalized)) {
-          return normalized as 'KHARIF' | 'RABI' | 'ZAID' | 'YEAR_ROUND';
-        }
-        return 'KHARIF';
-      })
-      .default('KHARIF'),
-    status: z
-      .string()
-      .transform((val) => {
-        const normalized = val.toUpperCase();
-        if (['GROWING', 'HARVESTED', 'FAILED', 'PLANNED'].includes(normalized)) {
-          return normalized as 'GROWING' | 'HARVESTED' | 'FAILED' | 'PLANNED';
-        }
-        return 'GROWING';
-      })
-      .default('GROWING'),
+    season: z.string().transform(normalizeSeason).default('KHARIF'),
+    status: z.string().transform(normalizeStatus).default('GROWING'),
     iconName: z.string().default('sprout'),
     notes: z.string().optional().nullable(),
   }),
@@ -59,15 +57,8 @@ export const updateCropSchema = z.object({
       })
       .optional(),
     areaUnit: z.string().optional(),
-    season: z.enum(['KHARIF', 'RABI', 'ZAID', 'YEAR_ROUND']).optional(),
-    status: z
-      .enum(['GROWING', 'HARVESTED', 'FAILED', 'PLANNED', 'Growing', 'Harvested'])
-      .transform((val) => {
-        if (val === 'Growing') return 'GROWING';
-        if (val === 'Harvested') return 'HARVESTED';
-        return val;
-      })
-      .optional(),
+    season: z.string().transform(normalizeSeason).optional(),
+    status: z.string().transform(normalizeStatus).optional(),
     iconName: z.string().optional(),
     notes: z.string().optional().nullable(),
   }),

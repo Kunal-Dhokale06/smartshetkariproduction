@@ -3,6 +3,9 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Expense } from '../types';
 import { api } from '../services/api';
 import { getDeletedCropNames, getDeletedCropIds, subscribeToCrops } from './cropsStore';
+import { PendingSyncQueue, isLocalTempId } from './syncUtils';
+
+const expenseSyncQueue = new PendingSyncQueue<Expense>('expenses');
 
 let currentUserId: string | null = null;
 let globalExpenses: Expense[] = [];
@@ -43,6 +46,7 @@ export async function resetExpensesForUser(userId?: string | null, clearAll = fa
   const key = getStorageKey(currentUserId);
 
   if (clearAll) {
+    await expenseSyncQueue.setUser(currentUserId, true);
     if (currentUserId) {
       await AsyncStorage.removeItem(key).catch(() => {});
     }
@@ -51,6 +55,8 @@ export async function resetExpensesForUser(userId?: string | null, clearAll = fa
     notifyExpensesListeners();
     return;
   }
+
+  await expenseSyncQueue.setUser(currentUserId, false);
 
   // 1. Read cached expenses immediately (fast cache-first, works for both user and guest)
   try {
@@ -86,10 +92,22 @@ export async function syncWithBackend(force = false): Promise<void> {
       notifyExpensesListeners();
     }
 
+    if (currentUserId) {
+      globalExpenses = await expenseSyncQueue.flushCreates(globalExpenses, async (temp) => {
+        const { id: _id, ...payload } = temp;
+        return api.createExpense(payload);
+      });
+      await expenseSyncQueue.flushMutations(
+        (id, patch) => api.updateExpense(id, patch),
+        (id) => api.deleteExpense(id)
+      );
+      persistExpenses();
+    }
+
     const result = await api.getExpenses();
     if (result && Array.isArray(result.items)) {
       lastSyncTime = Date.now();
-      globalExpenses = result.items;
+      globalExpenses = expenseSyncQueue.mergeWithRemote(result.items, globalExpenses);
       persistExpenses();
       globalError = null;
     }
@@ -146,7 +164,21 @@ export function purgeExpensesForCrop(cropId?: string, cropName?: string) {
   notifyExpensesListeners();
 }
 
-export function addExpense(newExpense: Omit<Expense, 'id'>): Expense {
+/**
+ * Adds an expense already created on the backend (e.g. via bill OCR save)
+ * directly to the local store without triggering a duplicate POST /expenses call.
+ */
+export function ingestSyncedExpense(serverExpense: Expense): void {
+  if (!serverExpense?.id) return;
+  const exists = globalExpenses.some((e) => e.id === serverExpense.id);
+  globalExpenses = exists
+    ? globalExpenses.map((e) => (e.id === serverExpense.id ? serverExpense : e))
+    : [serverExpense, ...globalExpenses];
+  persistExpenses();
+  notifyExpensesListeners();
+}
+
+export async function addExpense(newExpense: Omit<Expense, 'id'>): Promise<Expense> {
   const tempId = `e_${Date.now()}`;
   const localExpense: Expense = {
     ...newExpense,
@@ -158,20 +190,18 @@ export function addExpense(newExpense: Omit<Expense, 'id'>): Expense {
   persistExpenses();
   notifyExpensesListeners();
 
-  // 2. Sync to backend
-  api.createExpense(newExpense)
-    .then((serverExpense) => {
-      globalExpenses = globalExpenses.map((e) =>
-        e.id === tempId ? { ...serverExpense, id: serverExpense.id } : e
-      );
-      persistExpenses();
-      notifyExpensesListeners();
-    })
-    .catch((err) => {
-      console.warn('Backend expense creation deferred:', err?.message || err);
-    });
-
-  return localExpense;
+  // 2. Sync to backend database
+  try {
+    const serverExpense = await api.createExpense(newExpense);
+    const synced = { ...serverExpense, id: serverExpense.id };
+    globalExpenses = globalExpenses.map((e) => (e.id === tempId ? synced : e));
+    persistExpenses();
+    notifyExpensesListeners();
+    return synced;
+  } catch (err: any) {
+    console.warn('Backend expense creation queued for retry:', err?.message || err);
+    return localExpense;
+  }
 }
 
 export function updateExpense(id: string, updates: Partial<Expense>) {
@@ -180,10 +210,17 @@ export function updateExpense(id: string, updates: Partial<Expense>) {
   persistExpenses();
   notifyExpensesListeners();
 
-  // 2. Sync to backend
-  api.updateExpense(id, updates).catch((err) => {
-    console.warn('Backend expense update deferred:', err?.message || err);
-  });
+  if (isLocalTempId(id)) {
+    return;
+  }
+
+  // 2. Sync to backend (queue for retry if offline)
+  api.updateExpense(id, updates)
+    .then(() => expenseSyncQueue.clearUpdate(id))
+    .catch((err) => {
+      expenseSyncQueue.recordUpdate(id, updates);
+      console.warn('Backend expense update queued for retry:', err?.message || err);
+    });
 }
 
 export function deleteExpense(id: string) {
@@ -192,10 +229,17 @@ export function deleteExpense(id: string) {
   persistExpenses();
   notifyExpensesListeners();
 
-  // 2. Sync to backend
-  api.deleteExpense(id).catch((err) => {
-    console.warn('Backend expense deletion deferred:', err?.message || err);
-  });
+  if (isLocalTempId(id)) {
+    return;
+  }
+
+  // 2. Sync to backend (queue for retry if offline)
+  api.deleteExpense(id)
+    .then(() => expenseSyncQueue.clearDelete(id))
+    .catch((err) => {
+      expenseSyncQueue.recordDelete(id);
+      console.warn('Backend expense deletion queued for retry:', err?.message || err);
+    });
 }
 
 export function useExpensesStore() {

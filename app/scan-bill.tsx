@@ -38,7 +38,7 @@ import { colors, spacing, fontSize, fontWeight, borderRadius } from '../theme';
 async function getImagePicker() {
   return await import('expo-image-picker');
 }
-import { addExpense } from '../data/expensesStore';
+import { ingestSyncedExpense, syncWithBackend } from '../data/expensesStore';
 import { useCropsStore } from '../data/cropsStore';
 import { PrimaryButton } from '../components/ui/PrimaryButton';
 import { SecondaryButton } from '../components/ui/SecondaryButton';
@@ -268,7 +268,7 @@ export default function ScanBillScreen() {
       const finalTitle = `${finalVendor}${invoiceNumber ? ` (Bill #${invoiceNumber.trim()})` : ''}`;
 
       // 1. Save Bill & linked Expense record to Neon PostgreSQL
-      await api.saveBill({
+      const saved = await api.saveBill({
         imageBase64: imageBase64 || undefined,
         mimeType: imageMime,
         vendorName: finalVendor,
@@ -284,25 +284,12 @@ export default function ScanBillScreen() {
         expenseNotes: items.length > 0 ? items.map((i) => `${i.name} (${i.quantity} ${i.unit}): ₹${i.amount}`).join(', ') : undefined,
       });
 
-      // 2. Also register in local state for immediate UI reflection
-      const catMap: Record<string, 'Fertilizer' | 'Seeds' | 'Pesticide' | 'Labor' | 'Irrigation' | 'Other'> = {
-        FERTILIZER: 'Fertilizer',
-        SEEDS: 'Seeds',
-        PESTICIDE: 'Pesticide',
-        LABOR: 'Labor',
-        MACHINERY: 'Other',
-        IRRIGATION: 'Irrigation',
-        OTHER: 'Other',
-      };
-      const formattedCategory = catMap[selectedCategory] || 'Other';
-
-      addExpense({
-        title: finalTitle,
-        amount: numericAmount,
-        category: formattedCategory,
-        crop: selectedCrop,
-        date: billDate || new Date().toISOString().split('T')[0],
-      });
+      // 2. Register the already-persisted backend expense in local store (no duplicate POST)
+      if (saved?.expense?.id) {
+        ingestSyncedExpense(saved.expense);
+      } else {
+        await syncWithBackend(true).catch(() => {});
+      }
 
       // 3. Automatically close scan window and navigate directly to Expenses tab
       if (router.canDismiss?.()) {

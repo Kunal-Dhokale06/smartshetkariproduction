@@ -5,6 +5,11 @@ import { Crop } from '../types';
 
 const TOKEN_STORAGE_KEY = '@smartshetkari_auth_token_v1';
 const USER_STORAGE_KEY = '@smartshetkari_auth_user_v1';
+const PRODUCTION_API_URL =
+  Constants.expoConfig?.extra?.apiUrl ||
+  'https://smartshetkariproduction-backend.onrender.com/api/v1';
+
+let devFallbackToRender = false;
 
 // Automatically determine backend URL based on host environment
 export function getApiBaseUrl(): string {
@@ -13,8 +18,8 @@ export function getApiBaseUrl(): string {
     return process.env.EXPO_PUBLIC_API_URL;
   }
 
-  // 2. In Local Development (__DEV__): use local backend
-  if (__DEV__) {
+  // 2. In Local Development (__DEV__): use local backend unless unreachable (fallback to Render)
+  if (__DEV__ && !devFallbackToRender) {
     // 2a. If running in browser (web / mobile web)
     if (typeof window !== 'undefined' && window.location && window.location.hostname) {
       const host = window.location.hostname;
@@ -39,11 +44,8 @@ export function getApiBaseUrl(): string {
     return 'http://localhost:5000/api/v1';
   }
 
-  // 3. In Production build: use configured Render production backend
-  return (
-    Constants.expoConfig?.extra?.apiUrl ||
-    'https://smartshetkariproduction-backend.onrender.com/api/v1'
-  );
+  // 3. In Production build (or dev fallback when local :5000 is not running): use Render backend
+  return PRODUCTION_API_URL;
 }
 
 class ApiService {
@@ -142,12 +144,13 @@ class ApiService {
       return this.inFlightRequests.get(cacheKey)!;
     }
 
-    const executeRequest = async (): Promise<{ success: boolean; data?: T; message?: string; error?: any }> => {
+    const executeRequest = async (overrideBaseUrl?: string): Promise<{ success: boolean; data?: T; message?: string; error?: any }> => {
       const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-      const timeoutId = controller ? setTimeout(() => controller.abort(), 12000) : null;
+      // 45s timeout allows Render free-tier cold start (~30-42s) to finish before aborting
+      const timeoutId = controller ? setTimeout(() => controller.abort(), 45000) : null;
+      const baseUrl = overrideBaseUrl || getApiBaseUrl();
 
       try {
-        const baseUrl = getApiBaseUrl();
         const token = await this.getToken();
 
         const headers: Record<string, string> = {
@@ -169,7 +172,7 @@ class ApiService {
 
         const contentType = response.headers.get('content-type') || '';
         if (!contentType.includes('application/json')) {
-          throw new Error('Backend server returned non-JSON response. Switched to offline mode.');
+          throw new Error('Backend server returned non-JSON response.');
         }
 
         const json = await response.json();
@@ -183,13 +186,26 @@ class ApiService {
       } catch (error: any) {
         if (timeoutId) clearTimeout(timeoutId);
         const isAbort = error?.name === 'AbortError';
+
+        // If local dev backend on :5000 is unreachable, transparently fall back to deployed Render backend
+        if (
+          !isAbort &&
+          __DEV__ &&
+          !process.env.EXPO_PUBLIC_API_URL &&
+          !overrideBaseUrl &&
+          baseUrl !== PRODUCTION_API_URL
+        ) {
+          devFallbackToRender = true;
+          return executeRequest(PRODUCTION_API_URL);
+        }
+
         return {
           success: false,
           message: isAbort ? 'Request timed out' : error?.message || 'Network request failed',
           error,
         };
       } finally {
-        if (isGet) {
+        if (isGet && !overrideBaseUrl) {
           this.inFlightRequests.delete(cacheKey);
         }
       }
@@ -731,6 +747,93 @@ class ApiService {
       return res.data;
     }
     return [];
+  }
+
+  // ---------------------------------------------------------------------------
+  // BUDGETS APIS
+  // ---------------------------------------------------------------------------
+
+  async getBudgets(params?: { year?: number; season?: string }): Promise<any[]> {
+    const query = new URLSearchParams();
+    if (params?.year) query.append('year', String(params.year));
+    if (params?.season) query.append('season', params.season);
+    const qs = query.toString() ? `?${query.toString()}` : '';
+    const res = await this.request<any[]>(`/budgets${qs}`, { method: 'GET' });
+    if (res.success && Array.isArray(res.data)) {
+      return res.data;
+    }
+    return [];
+  }
+
+  async saveBudget(payload: {
+    season: string;
+    year: number;
+    cropId?: string | null;
+    totalBudget: number;
+    fertilizerAlloc?: number;
+    seedsAlloc?: number;
+    pesticideAlloc?: number;
+    laborAlloc?: number;
+    machineryAlloc?: number;
+    irrigationAlloc?: number;
+    otherAlloc?: number;
+    notes?: string;
+  }): Promise<any> {
+    const res = await this.request('/budgets', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+    if (res.success && res.data) {
+      return res.data;
+    }
+    throw new Error(res.message || 'Failed to save budget');
+  }
+
+  // ---------------------------------------------------------------------------
+  // NOTIFICATIONS APIS
+  // ---------------------------------------------------------------------------
+
+  async getNotifications(): Promise<{ items: any[]; unreadCount: number }> {
+    const res = await this.request<{ items: any[]; unreadCount: number }>('/notifications', {
+      method: 'GET',
+    });
+    if (res.success && res.data) {
+      return res.data;
+    }
+    return { items: [], unreadCount: 0 };
+  }
+
+  async markNotificationRead(id: string): Promise<void> {
+    await this.request(`/notifications/${encodeURIComponent(id)}/read`, {
+      method: 'PATCH',
+    });
+  }
+
+  async markAllNotificationsRead(): Promise<void> {
+    await this.request('/notifications/read-all', {
+      method: 'PATCH',
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // AI CONVERSATION HISTORY APIS
+  // ---------------------------------------------------------------------------
+
+  async getAiHistory(): Promise<Array<{ id: string; sender: 'user' | 'ai'; text: string; createdAt: string }>> {
+    const res = await this.request<{ messages: any[] }>('/ai/history', { method: 'GET' });
+    if (res.success && Array.isArray(res.data?.messages)) {
+      return res.data.messages.map((m: any) => ({
+        id: m.id,
+        sender: m.sender === 'USER' ? 'user' : 'ai',
+        text: m.content,
+        createdAt: m.createdAt,
+      }));
+    }
+    return [];
+  }
+
+  async clearAiHistory(): Promise<void> {
+    await this.request('/ai/history', { method: 'DELETE' });
   }
 }
 

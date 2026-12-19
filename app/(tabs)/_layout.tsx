@@ -16,6 +16,7 @@ const VALID_TAB_NAMES = new Set([
   'ai-assistant',
   'analytics',
   'settings',
+  'community',
 ]);
 
 function isTabRoute(path: string): boolean {

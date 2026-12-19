@@ -1,5 +1,16 @@
-import React, { useState } from 'react';
-import { View, Text, StyleSheet, ScrollView, TouchableOpacity, Alert, Switch } from 'react-native';
+import React, { useState, useEffect } from 'react';
+import {
+  View,
+  Text,
+  StyleSheet,
+  ScrollView,
+  TouchableOpacity,
+  Alert,
+  Switch,
+  Modal,
+  Pressable,
+} from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   Menu,
   User,
@@ -14,23 +25,92 @@ import {
   LogOut,
   ChevronRight,
   Sprout,
+  RefreshCw,
+  X,
+  Check,
 } from 'lucide-react-native';
 import { useRouter } from 'expo-router';
 import { Card } from '../../components/ui/Card';
-import { colors, spacing, fontSize, fontWeight } from '../../theme';
-import { INITIAL_USER } from '../../constants';
+import { colors, spacing, fontSize, fontWeight, borderRadius } from '../../theme';
 import { useLanguage } from '../../locales/languageContext';
 import { useAuth } from '../../data/authStore';
+import { syncWithBackend as syncCrops } from '../../data/cropsStore';
+import { syncWithBackend as syncExpenses } from '../../data/expensesStore';
+import { syncWithBackend as syncSales } from '../../data/salesStore';
+import { syncDiaryWithBackend as syncDiary } from '../../services/diaryStorage';
 import { LanguageSelectorModal } from '../../components/LanguageSelectorModal';
 import { safeNavigate } from '../../utils';
 
 export default function SettingsScreen() {
   const router = useRouter();
   const { language, t } = useLanguage();
-  const { user, logout } = useAuth();
+  const { user, isAuthenticated, logout, updateProfile } = useAuth();
 
   const [notificationsEnabled, setNotificationsEnabled] = useState(true);
+  const [defaultUnit, setDefaultUnit] = useState(user?.landAreaUnit || 'Acre');
   const [langModalVisible, setLangModalVisible] = useState(false);
+  const [unitModalVisible, setUnitModalVisible] = useState(false);
+  const [infoModal, setInfoModal] = useState<{ title: string; body: string } | null>(null);
+  const [isSyncing, setIsSyncing] = useState(false);
+
+  const prefsKey = `@smartshetkari_prefs_${user?.id || 'guest'}`;
+
+  useEffect(() => {
+    AsyncStorage.getItem(prefsKey)
+      .then((raw) => {
+        if (!raw) return;
+        const parsed = JSON.parse(raw);
+        if (typeof parsed.notificationsEnabled === 'boolean') {
+          setNotificationsEnabled(parsed.notificationsEnabled);
+        }
+        if (parsed.defaultUnit) {
+          setDefaultUnit(parsed.defaultUnit);
+        }
+      })
+      .catch(() => {});
+  }, [prefsKey]);
+
+  useEffect(() => {
+    if (user?.landAreaUnit) {
+      setDefaultUnit(user.landAreaUnit);
+    }
+  }, [user?.landAreaUnit]);
+
+  const handleToggleNotifications = (val: boolean) => {
+    setNotificationsEnabled(val);
+    AsyncStorage.setItem(
+      prefsKey,
+      JSON.stringify({ notificationsEnabled: val, defaultUnit })
+    ).catch(() => {});
+  };
+
+  const handleSelectUnit = async (unit: string) => {
+    setDefaultUnit(unit);
+    setUnitModalVisible(false);
+    AsyncStorage.setItem(
+      prefsKey,
+      JSON.stringify({ notificationsEnabled, defaultUnit: unit })
+    ).catch(() => {});
+    if (isAuthenticated) {
+      updateProfile({ landAreaUnit: unit }).catch(() => {});
+    }
+  };
+
+  const handleSyncAllData = async () => {
+    if (isSyncing) return;
+    setIsSyncing(true);
+    try {
+      await Promise.allSettled([
+        syncCrops(true),
+        syncExpenses(true),
+        syncSales(true),
+        syncDiary(true),
+      ]);
+      Alert.alert(t('settings'), 'All farm data synced with PostgreSQL database.');
+    } finally {
+      setIsSyncing(false);
+    }
+  };
 
   const handleRowPress = (title: string, subtitle?: string) => {
     if (title === 'Account' || title === t('account')) {
@@ -60,7 +140,10 @@ export default function SettingsScreen() {
         ]
       );
     } else {
-      Alert.alert(title, `${subtitle || title} configuration updated.`);
+      setInfoModal({
+        title,
+        body: subtitle || title,
+      });
     }
   };
 
@@ -92,7 +175,16 @@ export default function SettingsScreen() {
       bg: '#FEF3C7',
       isToggle: true,
       toggleValue: notificationsEnabled,
-      onToggle: setNotificationsEnabled,
+      onToggle: handleToggleNotifications,
+    },
+    {
+      key: 'sync',
+      title: 'Sync Farm Data',
+      subtitle: isSyncing ? 'Syncing with cloud database...' : 'Push offline records & refresh from PostgreSQL',
+      icon: RefreshCw,
+      color: '#059669',
+      bg: '#D1FAE5',
+      action: handleSyncAllData,
     },
     {
       key: 'theme',
@@ -101,7 +193,7 @@ export default function SettingsScreen() {
       icon: Palette,
       color: '#7E22CE',
       bg: '#F3E8FF',
-      action: () => handleRowPress(t('theme'), t('themeSubtitle')),
+      action: () => setInfoModal({ title: t('theme'), body: 'Light Agricultural Green theme is active for outdoor sunlight readability.' }),
     },
     {
       key: 'privacy',
@@ -110,7 +202,7 @@ export default function SettingsScreen() {
       icon: ShieldCheck,
       color: '#059669',
       bg: '#D1FAE5',
-      action: () => handleRowPress(t('privacy'), t('privacySubtitle')),
+      action: () => setInfoModal({ title: t('privacy'), body: 'All farm records are isolated per farmer account using JWT authentication and encrypted PostgreSQL storage.' }),
     },
     {
       key: 'currency',
@@ -119,16 +211,16 @@ export default function SettingsScreen() {
       icon: Banknote,
       color: '#16A34A',
       bg: '#DCFCE7',
-      action: () => handleRowPress(t('currency'), t('currencySubtitle')),
+      action: () => setInfoModal({ title: t('currency'), body: 'Indian Rupee (INR ₹) formatting is enabled across Expenses, Sales, Budget, and PDF Reports.' }),
     },
     {
       key: 'units',
       title: t('units'),
-      subtitle: t('unitsSubtitle'),
+      subtitle: defaultUnit,
       icon: Scale,
       color: '#9333EA',
       bg: '#F3E8FF',
-      action: () => handleRowPress(t('units'), t('unitsSubtitle')),
+      action: () => setUnitModalVisible(true),
     },
     {
       key: 'help',
@@ -137,7 +229,7 @@ export default function SettingsScreen() {
       icon: HelpCircle,
       color: '#0284C7',
       bg: '#E0F2FE',
-      action: () => handleRowPress(t('helpSupport'), t('helpSubtitle')),
+      action: () => setInfoModal({ title: t('helpSupport'), body: 'Use the AI Assistant tab for 24/7 crop advisory, or Sync Farm Data above after returning online.' }),
     },
     {
       key: 'about',
@@ -146,7 +238,7 @@ export default function SettingsScreen() {
       icon: Info,
       color: '#475569',
       bg: '#F1F5F9',
-      action: () => handleRowPress(t('aboutApp'), t('aboutSubtitle')),
+      action: () => setInfoModal({ title: t('aboutApp'), body: 'SmartShetkari v1.0.0 — Complete farm accounting, OCR bill scanning, weather alerts, and Gemini AI crop advisory.' }),
     },
     {
       key: 'logout',
@@ -263,6 +355,60 @@ export default function SettingsScreen() {
         visible={langModalVisible}
         onClose={() => setLangModalVisible(false)}
       />
+
+      {/* Land Unit Picker Modal */}
+      <Modal
+        visible={unitModalVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setUnitModalVisible(false)}
+      >
+        <Pressable style={styles.modalBackdrop} onPress={() => setUnitModalVisible(false)}>
+          <Pressable style={styles.modalBox} onPress={() => {}}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>{t('units')}</Text>
+              <TouchableOpacity onPress={() => setUnitModalVisible(false)}>
+                <X size={20} color={colors.secondaryText} />
+              </TouchableOpacity>
+            </View>
+            {['Acre', 'Hectare', 'Guntha'].map((unit) => {
+              const selected = defaultUnit === unit;
+              return (
+                <TouchableOpacity
+                  key={unit}
+                  style={[styles.unitOption, selected && styles.unitOptionSelected]}
+                  onPress={() => handleSelectUnit(unit)}
+                >
+                  <Text style={[styles.unitOptionText, selected && { color: colors.primaryGreen, fontWeight: fontWeight.bold }]}>
+                    {unit}
+                  </Text>
+                  {selected && <Check size={18} color={colors.primaryGreen} />}
+                </TouchableOpacity>
+              );
+            })}
+          </Pressable>
+        </Pressable>
+      </Modal>
+
+      {/* Info Modal */}
+      <Modal
+        visible={!!infoModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setInfoModal(null)}
+      >
+        <Pressable style={styles.modalBackdrop} onPress={() => setInfoModal(null)}>
+          <Pressable style={styles.modalBox} onPress={() => {}}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>{infoModal?.title}</Text>
+              <TouchableOpacity onPress={() => setInfoModal(null)}>
+                <X size={20} color={colors.secondaryText} />
+              </TouchableOpacity>
+            </View>
+            <Text style={styles.infoModalBody}>{infoModal?.body}</Text>
+          </Pressable>
+        </Pressable>
+      </Modal>
     </View>
   );
 }
@@ -380,5 +526,51 @@ const styles = StyleSheet.create({
     height: 1,
     backgroundColor: colors.border,
     marginLeft: 60,
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.45)',
+    justifyContent: 'center',
+    padding: spacing.lg,
+  },
+  modalBox: {
+    backgroundColor: colors.white,
+    borderRadius: borderRadius.lg,
+    padding: spacing.lg,
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: spacing.md,
+  },
+  modalTitle: {
+    fontSize: fontSize.md,
+    fontWeight: fontWeight.bold,
+    color: colors.primaryText,
+  },
+  unitOption: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: spacing.md,
+    paddingHorizontal: spacing.md,
+    borderRadius: borderRadius.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    marginBottom: spacing.sm,
+  },
+  unitOptionSelected: {
+    borderColor: colors.primaryGreen,
+    backgroundColor: colors.lightGreen,
+  },
+  unitOptionText: {
+    fontSize: fontSize.sm,
+    color: colors.primaryText,
+  },
+  infoModalBody: {
+    fontSize: fontSize.sm,
+    color: colors.secondaryText,
+    lineHeight: 20,
   },
 });

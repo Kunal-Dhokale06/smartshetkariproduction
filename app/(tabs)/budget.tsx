@@ -1,7 +1,18 @@
-import React, { useState, useMemo } from 'react';
-import { View, Text, StyleSheet, ScrollView, TouchableOpacity, Alert } from 'react-native';
+import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import {
-  Menu, ClipboardList, PieChart, Banknote, ShieldAlert, Users, Sprout, Tractor, Package,
+  View,
+  Text,
+  StyleSheet,
+  ScrollView,
+  TouchableOpacity,
+  Alert,
+  Modal,
+  TextInput,
+  Pressable,
+} from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import {
+  Menu, ClipboardList, PieChart, Users, Sprout, Tractor, Package, Edit3, X,
 } from 'lucide-react-native';
 import { useRouter } from 'expo-router';
 import { Card } from '../../components/ui/Card';
@@ -9,13 +20,107 @@ import { colors, spacing, fontSize, fontWeight, borderRadius } from '../../theme
 import { formatCurrency, safeNavigate } from '../../utils';
 import { useLanguage, TranslationKey } from '../../locales/languageContext';
 import { useExpensesStore } from '../../data/expensesStore';
+import { useAuth } from '../../data/authStore';
+import { api } from '../../services/api';
+
+type SeasonKey = 'KHARIF' | 'RABI' | 'ZAID' | 'YEAR_ROUND';
+
+interface BudgetAllocations {
+  totalBudget: number;
+  fertilizerAlloc: number;
+  seedsAlloc: number;
+  laborAlloc: number;
+  irrigationAlloc: number;
+}
+
+const DEFAULT_BUDGET: BudgetAllocations = {
+  totalBudget: 60000,
+  fertilizerAlloc: 25000,
+  seedsAlloc: 12000,
+  laborAlloc: 15000,
+  irrigationAlloc: 8000,
+};
 
 export default function BudgetScreen() {
   const router = useRouter();
   const { t } = useLanguage();
   const { expenses, totalExpense } = useExpensesStore();
+  const { user, isAuthenticated } = useAuth();
 
-  const [totalBudget, setTotalBudget] = useState(60000);
+  const currentYear = new Date().getFullYear();
+  const [season, setSeason] = useState<SeasonKey>('KHARIF');
+  const [budget, setBudget] = useState<BudgetAllocations>(DEFAULT_BUDGET);
+  const [editModalVisible, setEditModalVisible] = useState(false);
+  const [draftTotal, setDraftTotal] = useState('60000');
+  const [draftFert, setDraftFert] = useState('25000');
+  const [draftSeeds, setDraftSeeds] = useState('12000');
+  const [draftLabor, setDraftLabor] = useState('15000');
+  const [draftIrrig, setDraftIrrig] = useState('8000');
+  const [isSaving, setIsSaving] = useState(false);
+
+  const storageKey = `@smartshetkari_budget_${user?.id || 'guest'}_${currentYear}_${season}`;
+
+  const persistBudget = useCallback(
+    async (next: BudgetAllocations) => {
+      try {
+        await AsyncStorage.setItem(storageKey, JSON.stringify(next));
+      } catch {
+        // Ignore storage write errors
+      }
+      if (isAuthenticated) {
+        await api
+          .saveBudget({
+            season,
+            year: currentYear,
+            totalBudget: next.totalBudget,
+            fertilizerAlloc: next.fertilizerAlloc,
+            seedsAlloc: next.seedsAlloc,
+            laborAlloc: next.laborAlloc,
+            irrigationAlloc: next.irrigationAlloc,
+          })
+          .catch((err) => console.warn('[Budget] Backend save deferred:', err?.message || err));
+      }
+    },
+    [storageKey, isAuthenticated, season, currentYear]
+  );
+
+  useEffect(() => {
+    let active = true;
+    AsyncStorage.getItem(storageKey)
+      .then((cached) => {
+        if (active && cached) {
+          const parsed = JSON.parse(cached);
+          setBudget({ ...DEFAULT_BUDGET, ...parsed });
+        } else if (active) {
+          setBudget(DEFAULT_BUDGET);
+        }
+      })
+      .catch(() => {});
+
+    if (isAuthenticated) {
+      api
+        .getBudgets({ year: currentYear, season })
+        .then((list) => {
+          if (!active || !Array.isArray(list) || list.length === 0) return;
+          const b = list[0];
+          const hydrated: BudgetAllocations = {
+            totalBudget: Number(b.totalBudget) || DEFAULT_BUDGET.totalBudget,
+            fertilizerAlloc: Number(b.fertilizerAlloc) || DEFAULT_BUDGET.fertilizerAlloc,
+            seedsAlloc: Number(b.seedsAlloc) || DEFAULT_BUDGET.seedsAlloc,
+            laborAlloc: Number(b.laborAlloc) || DEFAULT_BUDGET.laborAlloc,
+            irrigationAlloc: Number(b.irrigationAlloc) || DEFAULT_BUDGET.irrigationAlloc,
+          };
+          setBudget(hydrated);
+          AsyncStorage.setItem(storageKey, JSON.stringify(hydrated)).catch(() => {});
+        })
+        .catch(() => {});
+    }
+    return () => {
+      active = false;
+    };
+  }, [storageKey, isAuthenticated, currentYear, season]);
+
+  const totalBudget = budget.totalBudget;
 
   const { fertilizerSpent, seedsSpent, laborSpent, irrigationSpent } = useMemo(() => {
     let f = 0;
@@ -59,7 +164,7 @@ export default function BudgetScreen() {
       {
         id: 'b1',
         titleKey: 'fertilizersAndChemicals' as TranslationKey,
-        allocated: 25000,
+        allocated: Math.max(1, budget.fertilizerAlloc),
         spent: fertilizerSpent,
         icon: Package,
         color: '#EA580C',
@@ -68,7 +173,7 @@ export default function BudgetScreen() {
       {
         id: 'b2',
         titleKey: 'seedsAndSowing' as TranslationKey,
-        allocated: 12000,
+        allocated: Math.max(1, budget.seedsAlloc),
         spent: seedsSpent,
         icon: Sprout,
         color: '#16A34A',
@@ -77,7 +182,7 @@ export default function BudgetScreen() {
       {
         id: 'b3',
         titleKey: 'laborAndWages' as TranslationKey,
-        allocated: 15000,
+        allocated: Math.max(1, budget.laborAlloc),
         spent: laborSpent,
         icon: Users,
         color: '#EA580C',
@@ -86,18 +191,47 @@ export default function BudgetScreen() {
       {
         id: 'b4',
         titleKey: 'machineryAndIrrigation' as TranslationKey,
-        allocated: 8000,
+        allocated: Math.max(1, budget.irrigationAlloc),
         spent: irrigationSpent,
         icon: Tractor,
         color: '#0284C7',
         bgColor: '#E0F2FE',
       },
     ],
-    [fertilizerSpent, seedsSpent, laborSpent, irrigationSpent]
+    [budget, fertilizerSpent, seedsSpent, laborSpent, irrigationSpent]
   );
 
   const handleAdjustBudget = (amount: number) => {
-    setTotalBudget((prev) => prev + amount);
+    const next = { ...budget, totalBudget: Math.max(5000, budget.totalBudget + amount) };
+    setBudget(next);
+    persistBudget(next);
+  };
+
+  const openEditModal = () => {
+    setDraftTotal(String(budget.totalBudget));
+    setDraftFert(String(budget.fertilizerAlloc));
+    setDraftSeeds(String(budget.seedsAlloc));
+    setDraftLabor(String(budget.laborAlloc));
+    setDraftIrrig(String(budget.irrigationAlloc));
+    setEditModalVisible(true);
+  };
+
+  const handleSaveModal = async () => {
+    const next: BudgetAllocations = {
+      totalBudget: Math.max(0, parseFloat(draftTotal) || 0),
+      fertilizerAlloc: Math.max(0, parseFloat(draftFert) || 0),
+      seedsAlloc: Math.max(0, parseFloat(draftSeeds) || 0),
+      laborAlloc: Math.max(0, parseFloat(draftLabor) || 0),
+      irrigationAlloc: Math.max(0, parseFloat(draftIrrig) || 0),
+    };
+    setIsSaving(true);
+    try {
+      setBudget(next);
+      await persistBudget(next);
+      setEditModalVisible(false);
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   return (
@@ -110,9 +244,9 @@ export default function BudgetScreen() {
         <Text style={styles.headerTitle}>{t('budget')}</Text>
         <TouchableOpacity
           style={styles.iconButton}
-          onPress={() => Alert.alert(t('budgetInfoTitle'), t('budgetInfoMsg'))}
+          onPress={openEditModal}
         >
-          <ClipboardList size={22} color={colors.primaryGreen} />
+          <Edit3 size={22} color={colors.primaryGreen} />
         </TouchableOpacity>
       </View>
 
@@ -120,11 +254,26 @@ export default function BudgetScreen() {
         showsVerticalScrollIndicator={false}
         contentContainerStyle={styles.scrollContent}
       >
+        {/* Season Selector */}
+        <View style={styles.seasonRow}>
+          {(['KHARIF', 'RABI', 'ZAID', 'YEAR_ROUND'] as SeasonKey[]).map((s) => (
+            <TouchableOpacity
+              key={s}
+              style={[styles.seasonChip, season === s && styles.seasonChipActive]}
+              onPress={() => setSeason(s)}
+            >
+              <Text style={[styles.seasonChipText, season === s && styles.seasonChipTextActive]}>
+                {s === 'YEAR_ROUND' ? 'ANNUAL' : s}
+              </Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+
         {/* Total Budget Summary Hero Card */}
         <Card style={styles.heroCard}>
           <View style={styles.heroHeaderRow}>
             <View style={styles.heroTextGroup}>
-              <Text style={styles.heroLabel}>{t('seasonKharif')}</Text>
+              <Text style={styles.heroLabel}>{season} {currentYear}</Text>
               <Text style={styles.heroAmount}>{formatCurrency(totalBudget)}</Text>
             </View>
             <View style={styles.heroIconCircle}>
@@ -135,6 +284,9 @@ export default function BudgetScreen() {
           {/* Quick budget adjustment buttons */}
           <View style={styles.budgetAdjustRow}>
             <Text style={styles.adjustLabel}>{t('adjustBudget')}:</Text>
+            <TouchableOpacity style={styles.adjustPill} onPress={() => handleAdjustBudget(-5000)}>
+              <Text style={styles.adjustPillText}>- ₹5,000</Text>
+            </TouchableOpacity>
             <TouchableOpacity style={styles.adjustPill} onPress={() => handleAdjustBudget(5000)}>
               <Text style={styles.adjustPillText}>+ ₹5,000</Text>
             </TouchableOpacity>
@@ -212,6 +364,48 @@ export default function BudgetScreen() {
           </View>
         </View>
       </ScrollView>
+
+      {/* Edit Budget Modal */}
+      <Modal
+        visible={editModalVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setEditModalVisible(false)}
+      >
+        <Pressable style={styles.modalBackdrop} onPress={() => setEditModalVisible(false)}>
+          <Pressable style={styles.modalBox} onPress={() => {}}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>{t('adjustBudget')} ({season})</Text>
+              <TouchableOpacity onPress={() => setEditModalVisible(false)}>
+                <X size={20} color={colors.secondaryText} />
+              </TouchableOpacity>
+            </View>
+
+            <Text style={styles.inputLabel}>{t('budget')} (₹)</Text>
+            <TextInput style={styles.modalInput} keyboardType="numeric" value={draftTotal} onChangeText={setDraftTotal} />
+
+            <Text style={styles.inputLabel}>{t('fertilizersAndChemicals')} (₹)</Text>
+            <TextInput style={styles.modalInput} keyboardType="numeric" value={draftFert} onChangeText={setDraftFert} />
+
+            <Text style={styles.inputLabel}>{t('seedsAndSowing')} (₹)</Text>
+            <TextInput style={styles.modalInput} keyboardType="numeric" value={draftSeeds} onChangeText={setDraftSeeds} />
+
+            <Text style={styles.inputLabel}>{t('laborAndWages')} (₹)</Text>
+            <TextInput style={styles.modalInput} keyboardType="numeric" value={draftLabor} onChangeText={setDraftLabor} />
+
+            <Text style={styles.inputLabel}>{t('machineryAndIrrigation')} (₹)</Text>
+            <TextInput style={styles.modalInput} keyboardType="numeric" value={draftIrrig} onChangeText={setDraftIrrig} />
+
+            <TouchableOpacity
+              style={[styles.saveModalBtn, isSaving && { opacity: 0.7 }]}
+              onPress={handleSaveModal}
+              disabled={isSaving}
+            >
+              <Text style={styles.saveModalBtnText}>{isSaving ? '...' : t('save')}</Text>
+            </TouchableOpacity>
+          </Pressable>
+        </Pressable>
+      </Modal>
     </View>
   );
 }
@@ -392,5 +586,82 @@ const styles = StyleSheet.create({
   catProgressFill: {
     height: '100%',
     borderRadius: borderRadius.full,
+  },
+  seasonRow: {
+    flexDirection: 'row',
+    gap: spacing.xs,
+    marginBottom: spacing.xs,
+  },
+  seasonChip: {
+    flex: 1,
+    paddingVertical: 6,
+    borderRadius: borderRadius.full,
+    backgroundColor: colors.white,
+    borderWidth: 1,
+    borderColor: colors.border,
+    alignItems: 'center',
+  },
+  seasonChipActive: {
+    backgroundColor: colors.primaryGreen,
+    borderColor: colors.primaryGreen,
+  },
+  seasonChipText: {
+    fontSize: 11,
+    fontWeight: fontWeight.bold,
+    color: colors.secondaryText,
+  },
+  seasonChipTextActive: {
+    color: colors.white,
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.45)',
+    justifyContent: 'center',
+    padding: spacing.lg,
+  },
+  modalBox: {
+    backgroundColor: colors.white,
+    borderRadius: borderRadius.lg,
+    padding: spacing.lg,
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: spacing.md,
+  },
+  modalTitle: {
+    fontSize: fontSize.md,
+    fontWeight: fontWeight.bold,
+    color: colors.primaryText,
+  },
+  inputLabel: {
+    fontSize: fontSize.xs,
+    fontWeight: fontWeight.semibold,
+    color: colors.secondaryText,
+    marginTop: spacing.xs,
+    marginBottom: 4,
+  },
+  modalInput: {
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: borderRadius.md,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+    fontSize: fontSize.sm,
+    color: colors.primaryText,
+    backgroundColor: colors.background,
+  },
+  saveModalBtn: {
+    marginTop: spacing.lg,
+    backgroundColor: colors.primaryGreen,
+    borderRadius: borderRadius.md,
+    paddingVertical: spacing.md,
+    alignItems: 'center',
+  },
+  saveModalBtnText: {
+    color: colors.white,
+    fontSize: fontSize.sm,
+    fontWeight: fontWeight.bold,
   },
 });

@@ -8,6 +8,9 @@ import { diaryRoutes } from './diary.routes';
 import { billRoutes } from './bill.routes';
 import { locationRoutes } from './location.routes';
 import { aiRoutes } from './ai.routes';
+import { communityRoutes } from './community.routes';
+import { budgetRoutes } from './budget.routes';
+import { notificationRoutes } from './notification.routes';
 
 const router = Router();
 
@@ -21,6 +24,9 @@ router.use('/diary', diaryRoutes);
 router.use('/bills', billRoutes);
 router.use('/locations', locationRoutes);
 router.use('/ai', aiRoutes);
+router.use('/community', communityRoutes);
+router.use('/budgets', budgetRoutes);
+router.use('/notifications', notificationRoutes);
 
 export const apiRouter = router;
 

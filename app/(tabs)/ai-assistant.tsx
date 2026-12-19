@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, useCallback } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import {
   View,
   Text,
@@ -10,6 +10,7 @@ import {
   ActivityIndicator,
   KeyboardAvoidingView,
 } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Menu, Bot, ChevronRight, Mic, Send, RotateCcw, User, Sparkles } from 'lucide-react-native';
 import { useRouter } from 'expo-router';
 import { colors, spacing, fontSize, fontWeight, borderRadius, shadows } from '../../theme';
@@ -30,7 +31,7 @@ interface ChatMessage {
 export default function AIAssistantScreen() {
   const router = useRouter();
   const { t, language } = useLanguage();
-  const { user } = useAuth();
+  const { user, isAuthenticated } = useAuth();
   const { crops } = useCropsStore();
 
   const [inputQuery, setInputQuery] = useState('');
@@ -39,6 +40,39 @@ export default function AIAssistantScreen() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
 
   const scrollViewRef = useRef<ScrollView>(null);
+  const chatStorageKey = `@smartshetkari_ai_chat_${user?.id || 'guest'}`;
+
+  useEffect(() => {
+    let active = true;
+    AsyncStorage.getItem(chatStorageKey)
+      .then((cached) => {
+        if (active && cached) {
+          const parsed = JSON.parse(cached);
+          if (Array.isArray(parsed)) setMessages(parsed);
+        }
+      })
+      .catch(() => {});
+
+    if (isAuthenticated) {
+      api
+        .getAiHistory()
+        .then((history) => {
+          if (!active || !Array.isArray(history) || history.length === 0) return;
+          const mapped: ChatMessage[] = history.map((m) => ({
+            id: m.id,
+            sender: m.sender,
+            text: m.text,
+            time: new Date(m.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          }));
+          setMessages(mapped);
+          AsyncStorage.setItem(chatStorageKey, JSON.stringify(mapped)).catch(() => {});
+        })
+        .catch(() => {});
+    }
+    return () => {
+      active = false;
+    };
+  }, [chatStorageKey, isAuthenticated]);
 
   useEffect(() => {
     scrollViewRef.current?.scrollToEnd({ animated: true });
@@ -60,7 +94,11 @@ export default function AIAssistantScreen() {
       time: getTimeString(),
     };
 
-    setMessages((prev) => [...prev, userMsg]);
+    setMessages((prev) => {
+      const next = [...prev, userMsg];
+      AsyncStorage.setItem(chatStorageKey, JSON.stringify(next)).catch(() => {});
+      return next;
+    });
     setInputQuery('');
     setIsTyping(true);
 
@@ -84,7 +122,11 @@ export default function AIAssistantScreen() {
         text: responseText,
         time: getTimeString(),
       };
-      setMessages((prev) => [...prev, aiMsg]);
+      setMessages((prev) => {
+        const next = [...prev, aiMsg];
+        AsyncStorage.setItem(chatStorageKey, JSON.stringify(next)).catch(() => {});
+        return next;
+      });
     } catch (err: any) {
       const errorMsg: ChatMessage = {
         id: `ai_${Date.now()}`,
@@ -97,7 +139,11 @@ export default function AIAssistantScreen() {
             : 'Sorry, I encountered an issue fetching the advisory. Please try again.',
         time: getTimeString(),
       };
-      setMessages((prev) => [...prev, errorMsg]);
+      setMessages((prev) => {
+        const next = [...prev, errorMsg];
+        AsyncStorage.setItem(chatStorageKey, JSON.stringify(next)).catch(() => {});
+        return next;
+      });
     } finally {
       setIsTyping(false);
     }
@@ -123,6 +169,10 @@ export default function AIAssistantScreen() {
   const handleResetChat = () => {
     setMessages([]);
     setInputQuery('');
+    AsyncStorage.removeItem(chatStorageKey).catch(() => {});
+    if (isAuthenticated) {
+      api.clearAiHistory().catch(() => {});
+    }
   };
 
   return (

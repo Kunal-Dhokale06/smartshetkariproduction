@@ -143,6 +143,13 @@ export default function RootLayout() {
                 presentation: 'card',
               }}
             />
+            <Stack.Screen
+              name="community"
+              options={{
+                headerShown: false,
+                presentation: 'card',
+              }}
+            />
           </Stack>
         </AuthGate>
       </LanguageProvider>
