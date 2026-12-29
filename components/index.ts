@@ -4,3 +4,4 @@ export * from './WeatherCard';
 export * from './OverviewCard';
 export * from './AIBanner';
 export * from './BottomBar';
+export * from './UnderDevelopmentModal';

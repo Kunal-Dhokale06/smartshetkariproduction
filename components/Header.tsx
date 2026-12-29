@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, Modal, ScrollView, Pressable } from 'react-native';
-import { Menu, Bell, Sprout, X, CheckCheck } from 'lucide-react-native';
+import { View, Text, StyleSheet, TouchableOpacity, Modal, ScrollView, Pressable, Image } from 'react-native';
+import { Menu, Bell, X, CheckCheck } from 'lucide-react-native';
 import { useRouter, usePathname } from 'expo-router';
 import { colors, spacing, fontSize, fontWeight, borderRadius } from '../theme';
 import { useLanguage } from '../locales/languageContext';
@@ -105,7 +105,11 @@ export const Header: React.FC<HeaderProps> = ({
 
         <TouchableOpacity style={styles.avatarButton} onPress={handleOpenDrawer}>
           <View style={styles.avatarCircle}>
-            <Sprout size={16} color={colors.primaryGreen} />
+            <Image
+              source={require('../assets/logo.png')}
+              style={styles.avatarLogo}
+              resizeMode="contain"
+            />
           </View>
         </TouchableOpacity>
       </View>
@@ -220,11 +224,16 @@ const styles = StyleSheet.create({
     width: 34,
     height: 34,
     borderRadius: 17,
-    backgroundColor: colors.lightGreen,
+    backgroundColor: colors.white,
     borderWidth: 1,
-    borderColor: colors.primaryGreen,
+    borderColor: colors.border,
     justifyContent: 'center',
     alignItems: 'center',
+    overflow: 'hidden',
+  },
+  avatarLogo: {
+    width: 32,
+    height: 32,
   },
   notifBackdrop: {
     flex: 1,

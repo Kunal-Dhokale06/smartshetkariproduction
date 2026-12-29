@@ -360,5 +360,13 @@
   "cropPermanentlyDeleted": "Crop permanently deleted",
   "deletedAt": "Deleted on",
   "viewTrash": "View Trash",
-  "softDeleteNotice": "Crop moved to Trash. All expenses and sales are safely hidden and can be restored anytime."
+  "softDeleteNotice": "Crop moved to Trash. All expenses and sales are safely hidden and can be restored anytime.",
+  "plotNo": "Plot No.",
+  "plotNumberPlaceholder": "e.g. Plot 1, 1, A-1",
+  "allPlots": "All Plots",
+  "plot": "Plot",
+  "existingPlots": "Existing Plots",
+  "plotWiseSummary": "Plot-wise Breakdown",
+  "plotReports": "Plot Performance Reports",
+  "plotReportSubtitle": "Separate expenses, sales & profit statement for this plot"
 }

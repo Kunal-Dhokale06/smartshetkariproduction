@@ -3,9 +3,23 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useState, useEffect } from 'react';
 import { Platform } from 'react-native';
 import { WeatherInfo } from '../types';
+import { MAHARASHTRA_DISTRICTS } from '../data/maharashtraLocations';
 
 const WEATHER_CACHE_KEY = '@smartshetkari_live_weather_v1';
+const USER_COORDS_CACHE_KEY = '@smartshetkari_user_coords_v1';
 const OPENWEATHER_API_KEY = process.env.EXPO_PUBLIC_OPENWEATHER_API_KEY || '';
+
+export interface SavedUserCoords {
+  lat: number;
+  lon: number;
+  city?: string;
+  district?: string;
+  state?: string;
+  label?: string;
+}
+
+let savedUserCoords: SavedUserCoords | null = null;
+let latestWeatherRequestId = 0;
 
 export interface LiveWeatherData extends WeatherInfo {
   isLoading: boolean;
@@ -14,6 +28,7 @@ export interface LiveWeatherData extends WeatherInfo {
   feelsLike?: number;
   lastUpdated?: string;
   conditionKey?: string;
+  fallbackKey?: string;
   error?: string | null;
 }
 
@@ -93,18 +108,35 @@ function notifyWeatherListeners() {
   weatherListeners.forEach((fn) => fn());
 }
 
-// Immediately attempt to hydrate weather from local AsyncStorage
-AsyncStorage.getItem(WEATHER_CACHE_KEY).then((cached) => {
-  if (cached) {
-    try {
-      const parsed = JSON.parse(cached);
-      globalWeatherData = { ...parsed, isLoading: false };
-      notifyWeatherListeners();
-    } catch {
-      /* ignore */
+// Immediately hydrate saved coords and cached weather (without overwriting newer live fetches)
+const storageHydrationPromise: Promise<void> = (async () => {
+  try {
+    const [cachedCoords, cachedWeather] = await Promise.all([
+      AsyncStorage.getItem(USER_COORDS_CACHE_KEY).catch(() => null),
+      AsyncStorage.getItem(WEATHER_CACHE_KEY).catch(() => null),
+    ]);
+
+    if (cachedCoords) {
+      try {
+        savedUserCoords = JSON.parse(cachedCoords);
+      } catch {
+        /* ignore */
+      }
     }
+
+    if (cachedWeather && latestWeatherRequestId === 0) {
+      try {
+        const parsed = JSON.parse(cachedWeather);
+        globalWeatherData = { ...parsed, isLoading: false };
+        notifyWeatherListeners();
+      } catch {
+        /* ignore */
+      }
+    }
+  } catch {
+    /* ignore */
   }
-}).catch(() => {});
+})();
 
 /**
  * Fetch weather from OpenWeatherMap API using coordinates
@@ -177,7 +209,7 @@ async function fetchFromOpenWeather(lat: number, lon: number): Promise<Partial<L
  */
 async function fetchFromOpenMeteo(lat: number, lon: number): Promise<Partial<LiveWeatherData> | null> {
   try {
-    const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,weather_code,wind_speed_10m&hourly=precipitation_probability&forecast_days=1`;
+    const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,weather_code,wind_speed_10m&hourly=precipitation_probability&forecast_days=2&timezone=auto`;
     const res = await fetch(url);
     const data: any = await res.json();
 
@@ -212,10 +244,18 @@ async function fetchFromOpenMeteo(lat: number, lon: number): Promise<Partial<Liv
         conditionKey = 'thunderstorm';
       }
 
-      const hourlyProb = data.hourly?.precipitation_probability;
+      const hourlyTimes: string[] | undefined = data.hourly?.time;
+      const hourlyProb: number[] | undefined = data.hourly?.precipitation_probability;
+      let startIdx = 0;
+      if (Array.isArray(hourlyTimes) && data.current.time) {
+        const currentHourPrefix = String(data.current.time).slice(0, 13);
+        const foundIdx = hourlyTimes.findIndex((t) => String(t).startsWith(currentHourPrefix));
+        if (foundIdx >= 0) startIdx = foundIdx;
+      }
+
       const rainChance =
         Array.isArray(hourlyProb) && hourlyProb.length > 0
-          ? Math.max(...hourlyProb.slice(0, 12))
+          ? Math.max(...hourlyProb.slice(startIdx, startIdx + 12))
           : data.current.precipitation > 0
           ? 80
           : 15;
@@ -236,77 +276,439 @@ async function fetchFromOpenMeteo(lat: number, lon: number): Promise<Partial<Liv
   return null;
 }
 
+async function hasGrantedLocationPermission(): Promise<boolean> {
+  try {
+    const res = await Location.getForegroundPermissionsAsync();
+    if (res?.status === 'granted') return true;
+  } catch {
+    /* ignore */
+  }
+  if (typeof navigator !== 'undefined' && (navigator as any).permissions?.query) {
+    try {
+      const perm = await (navigator as any).permissions.query({ name: 'geolocation' });
+      return perm?.state === 'granted';
+    } catch {
+      /* ignore */
+    }
+  }
+  return false;
+}
+
+async function getDeviceCoords(promptForPermission = true): Promise<{ lat: number; lon: number } | null> {
+  try {
+    let status: string;
+    if (promptForPermission) {
+      const res = await Location.requestForegroundPermissionsAsync();
+      status = res.status;
+    } else {
+      const res = await Location.getForegroundPermissionsAsync();
+      status = res.status;
+    }
+    if (status === 'granted') {
+      const position = await Location.getCurrentPositionAsync({
+        accuracy: Location.Accuracy.Balanced,
+      });
+      if (position?.coords) {
+        return { lat: position.coords.latitude, lon: position.coords.longitude };
+      }
+    }
+  } catch (err) {
+    console.warn('[WeatherService] Expo Location warning:', err);
+  }
+
+  if (typeof navigator !== 'undefined' && navigator.geolocation) {
+    if (!promptForPermission) {
+      const granted = await hasGrantedLocationPermission();
+      if (!granted) return null;
+    }
+    try {
+      const pos = await new Promise<GeolocationPosition>((resolve, reject) => {
+        navigator.geolocation.getCurrentPosition(resolve, reject, {
+          enableHighAccuracy: false,
+          timeout: 10000,
+          maximumAge: 60000,
+        });
+      });
+      if (pos?.coords) {
+        return { lat: pos.coords.latitude, lon: pos.coords.longitude };
+      }
+    } catch (geoErr) {
+      console.warn('[WeatherService] Browser geolocation warning:', geoErr);
+    }
+  }
+
+  return null;
+}
+
+async function reverseGeocodeCoords(lat: number, lon: number): Promise<{
+  city?: string;
+  district?: string;
+  state?: string;
+  label?: string;
+}> {
+  if (Platform.OS !== 'web') {
+    try {
+      const geocoded = await Location.reverseGeocodeAsync({ latitude: lat, longitude: lon });
+      if (geocoded && geocoded.length > 0) {
+        const place = geocoded[0];
+        const city = place.city || place.name || undefined;
+        const district = place.subregion || place.district || city;
+        const state = place.region || 'Maharashtra';
+        const label = [city || district, state].filter(Boolean).join(', ');
+        return { city, district, state, label };
+      }
+    } catch {
+      /* fallback below */
+    }
+  }
+
+  try {
+    const res = await fetch(
+      `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${lat}&longitude=${lon}&localityLanguage=en`
+    );
+    if (res.ok) {
+      const data: any = await res.json();
+      const city = data.city || data.locality || undefined;
+      const district = data.localityInfo?.administrative?.[2]?.name || data.city || undefined;
+      const state = data.principalSubdivision || 'Maharashtra';
+      const label = [city || district, state].filter(Boolean).join(', ');
+      if (label) {
+        return { city, district, state, label };
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+
+  return {};
+}
+
+async function getIpApproxCoords(): Promise<SavedUserCoords | null> {
+  try {
+    const res = await fetch('https://get.geojs.io/v1/ip/geo.json');
+    if (res.ok) {
+      const data: any = await res.json();
+      const lat = parseFloat(data.latitude);
+      const lon = parseFloat(data.longitude);
+      if (!isNaN(lat) && !isNaN(lon)) {
+        const label = [data.city, data.region].filter(Boolean).join(', ') || 'India';
+        return {
+          lat,
+          lon,
+          city: data.city || undefined,
+          district: data.city || undefined,
+          state: data.region || undefined,
+          label,
+        };
+      }
+    }
+  } catch {
+    /* try secondary IP provider */
+  }
+
+  try {
+    const res = await fetch('https://ipwho.is/');
+    if (res.ok) {
+      const data: any = await res.json();
+      if (data.success !== false && typeof data.latitude === 'number' && typeof data.longitude === 'number') {
+        const label = [data.city, data.region].filter(Boolean).join(', ') || 'India';
+        return {
+          lat: data.latitude,
+          lon: data.longitude,
+          city: data.city || undefined,
+          district: data.city || undefined,
+          state: data.region || undefined,
+          label,
+        };
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+
+  return null;
+}
+
+function translateMaharashtraLocationToEnglish(token: string): string {
+  const trimmed = token.trim();
+  const lower = trimmed.toLowerCase();
+  for (const dist of MAHARASHTRA_DISTRICTS) {
+    if (
+      dist.en.toLowerCase() === lower ||
+      dist.mr.toLowerCase() === lower ||
+      dist.hi.toLowerCase() === lower
+    ) {
+      return dist.en;
+    }
+    for (const tal of dist.talukas) {
+      if (
+        tal.en.toLowerCase() === lower ||
+        tal.mr.toLowerCase() === lower ||
+        tal.hi.toLowerCase() === lower
+      ) {
+        return tal.en;
+      }
+      for (const vil of tal.villages) {
+        if (
+          vil.en.toLowerCase() === lower ||
+          vil.mr.toLowerCase() === lower ||
+          vil.hi.toLowerCase() === lower
+        ) {
+          return vil.en;
+        }
+      }
+    }
+  }
+  return trimmed;
+}
+
+function expandSearchVariants(token: string): string[] {
+  const translated = translateMaharashtraLocationToEnglish(token);
+  const rawVariants = [translated, token];
+  const out: string[] = [];
+  for (const item of rawVariants) {
+    const clean = item.trim();
+    if (!clean) continue;
+    // Handle bilingual parenthetical names like "Ahilyanagar (Ahmednagar)"
+    const parenMatches = clean.match(/\(([^)]+)\)/);
+    const outside = clean.replace(/\([^)]*\)/g, '').trim();
+    if (outside && !out.includes(outside)) out.push(outside);
+    if (parenMatches?.[1]) {
+      const inside = parenMatches[1].trim();
+      if (inside && !out.includes(inside)) out.push(inside);
+    }
+    if (!out.includes(clean)) out.push(clean);
+  }
+  return out;
+}
+
+async function geocodeLocationString(locStr?: string): Promise<{ lat: number; lon: number; name: string }> {
+  const staticFallback = getCoordsFromLocationString(locStr);
+  if (!locStr || locStr === 'Maharashtra, India') {
+    const ipCoords = await getIpApproxCoords();
+    if (ipCoords) {
+      return { lat: ipCoords.lat, lon: ipCoords.lon, name: ipCoords.label || staticFallback.name };
+    }
+    return staticFallback;
+  }
+
+  const parts = locStr
+    .split(',')
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 2 && s.toLowerCase() !== 'maharashtra' && s.toLowerCase() !== 'india');
+
+  const translatedParts = parts.map((p) => expandSearchVariants(p));
+  const districtHintWords = translatedParts.length > 1
+    ? translatedParts[translatedParts.length - 1].map((w) => w.toLowerCase())
+    : [];
+
+  // 1. Try Open-Meteo Geocoding from most specific (village) to broader (taluka/district), scoped to India & preferring Maharashtra
+  for (let i = 0; i < translatedParts.length; i++) {
+    for (const query of translatedParts[i]) {
+      try {
+        const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(query)}&count=10&language=en&format=json&countryCode=IN`;
+        const res = await fetch(url);
+        if (res.ok) {
+          const data: any = await res.json();
+          const results: any[] = Array.isArray(data?.results) ? data.results : [];
+          if (results.length > 0) {
+            const mhResults = results.filter((r) =>
+              String(r?.admin1 || '').toLowerCase().includes('maharashtra')
+            );
+            const pool = mhResults.length > 0 ? mhResults : results;
+            const districtMatched =
+              districtHintWords.length > 0
+                ? pool.find((r) => {
+                    const admin2 = String(r?.admin2 || '').toLowerCase();
+                    const admin3 = String(r?.admin3 || '').toLowerCase();
+                    return districtHintWords.some((h) => admin2.includes(h) || admin3.includes(h));
+                  })
+                : undefined;
+            const hit = districtMatched || (mhResults.length > 0 ? mhResults[0] : (i === translatedParts.length - 1 ? results[0] : undefined));
+            if (hit && typeof hit.latitude === 'number' && typeof hit.longitude === 'number') {
+              return { lat: hit.latitude, lon: hit.longitude, name: locStr };
+            }
+          }
+        }
+      } catch {
+        /* try next variant */
+      }
+    }
+  }
+
+  // 2. Fallback to Maharashtra district/taluka dictionary (after specific Open-Meteo lookups)
+  for (const variants of translatedParts) {
+    for (const v of variants) {
+      const lower = v.toLowerCase();
+      for (const [key, coords] of Object.entries(MAHARASHTRA_DISTRICT_COORDS)) {
+        if (lower.includes(key)) {
+          return { lat: coords.lat, lon: coords.lon, name: locStr };
+        }
+      }
+    }
+  }
+
+  return { lat: staticFallback.lat, lon: staticFallback.lon, name: locStr };
+}
+
+export async function clearSavedLocationCoords(): Promise<void> {
+  savedUserCoords = null;
+  lastFallbackLocationKey = '';
+  lastWeatherFetchTime = 0;
+  await AsyncStorage.multiRemove([USER_COORDS_CACHE_KEY, WEATHER_CACHE_KEY]).catch(() => {});
+}
+
+export async function detectAndSaveLiveLocation(fallbackLocation?: string): Promise<{
+  coords: SavedUserCoords;
+  weather: LiveWeatherData;
+} | null> {
+  let nextCoords: SavedUserCoords | null = null;
+
+  // 1. Prefer high-accuracy device GPS
+  const pos = await getDeviceCoords(true);
+  if (pos) {
+    const geo = await reverseGeocodeCoords(pos.lat, pos.lon);
+    nextCoords = {
+      lat: pos.lat,
+      lon: pos.lon,
+      city: geo.city,
+      district: geo.district,
+      state: geo.state,
+      label: geo.label || `${pos.lat.toFixed(2)}, ${pos.lon.toFixed(2)}`,
+    };
+  } else if (!fallbackLocation || fallbackLocation === 'Maharashtra, India') {
+    // 2. Use IP geolocation only when GPS is unavailable and user has no registered address
+    nextCoords = await getIpApproxCoords();
+  }
+
+  if (!nextCoords) {
+    // GPS blocked (e.g. HTTP Chrome on LAN) and user has a registered farmer address -> let caller refresh with exact address instead of overriding with noisy ISP IP
+    if (fallbackLocation && fallbackLocation !== 'Maharashtra, India') {
+      savedUserCoords = null;
+      await AsyncStorage.removeItem(USER_COORDS_CACHE_KEY).catch(() => {});
+    }
+    return null;
+  }
+
+  savedUserCoords = nextCoords;
+  await AsyncStorage.setItem(USER_COORDS_CACHE_KEY, JSON.stringify(nextCoords)).catch(() => {});
+
+  const weather = await refreshLiveWeather(nextCoords.label, true, nextCoords);
+  return { coords: nextCoords, weather };
+}
+
 let lastWeatherFetchTime = 0;
+let lastFallbackLocationKey = '';
 const WEATHER_THROTTLE_MS = 15 * 60 * 1000; // 15 minutes
 
 /**
  * Fetch and update live weather by detecting device location or user profile location
  */
-export async function refreshLiveWeather(fallbackLocation?: string, force = false): Promise<LiveWeatherData> {
+export async function refreshLiveWeather(
+  fallbackLocation?: string,
+  force = false,
+  explicitCoords?: SavedUserCoords | null
+): Promise<LiveWeatherData> {
   const now = Date.now();
-  if (!force && lastWeatherFetchTime > 0 && now - lastWeatherFetchTime < WEATHER_THROTTLE_MS && !globalWeatherData.error && globalWeatherData.lastUpdated) {
+  const locChanged = Boolean(fallbackLocation && fallbackLocation !== lastFallbackLocationKey);
+  if (
+    !force &&
+    !locChanged &&
+    lastWeatherFetchTime > 0 &&
+    now - lastWeatherFetchTime < WEATHER_THROTTLE_MS &&
+    !globalWeatherData.error &&
+    globalWeatherData.lastUpdated
+  ) {
     return globalWeatherData;
   }
 
+  const requestId = ++latestWeatherRequestId;
+
   try {
-    lastWeatherFetchTime = now;
-    globalWeatherData = { ...globalWeatherData, isLoading: true, error: null };
-    notifyWeatherListeners();
-
-    const fallback = getCoordsFromLocationString(fallbackLocation);
-    let lat = fallback.lat;
-    let lon = fallback.lon;
-    let detectedLocationName = fallback.name;
-    let isLiveGps = false;
-
-    // 1. Request live location permission and get current GPS location
-    try {
-      const { status } = await Location.requestForegroundPermissionsAsync();
-      if (status === 'granted') {
-        const position = await Location.getCurrentPositionAsync({
-          accuracy: Location.Accuracy.Balanced,
-        });
-
-        if (position && position.coords) {
-          lat = position.coords.latitude;
-          lon = position.coords.longitude;
-          isLiveGps = true;
-
-          // 2. Reverse geocode to get actual city / village name
-          try {
-            const geocoded = await Location.reverseGeocodeAsync({
-              latitude: lat,
-              longitude: lon,
-            });
-
-            if (geocoded && geocoded.length > 0) {
-              const place = geocoded[0];
-              const cityPart = place.city || place.subregion || place.district || place.name;
-              const statePart = place.region || 'Maharashtra';
-              if (cityPart) {
-                detectedLocationName = `${cityPart}, ${statePart}`;
-              }
-            }
-          } catch (geoErr) {
-            console.warn('[WeatherService] Reverse geocode warning:', geoErr);
-          }
-        }
-      }
-    } catch (locErr) {
-      console.warn('[WeatherService] Location permission or GPS warning:', locErr);
+    await storageHydrationPromise;
+    if (requestId !== latestWeatherRequestId) {
+      return globalWeatherData;
     }
 
-    // 3. Try fetching from OpenWeatherMap API
-    let weatherResult = await fetchFromOpenWeather(lat, lon);
+    lastWeatherFetchTime = now;
+    if (fallbackLocation) lastFallbackLocationKey = fallbackLocation;
+    globalWeatherData = {
+      ...globalWeatherData,
+      ...(locChanged && !savedUserCoords && !explicitCoords && fallbackLocation
+        ? { location: fallbackLocation }
+        : {}),
+      isLoading: true,
+      error: null,
+    };
+    notifyWeatherListeners();
+
+    let lat: number;
+    let lon: number;
+    let detectedLocationName: string;
+    let isLiveGps = Boolean(explicitCoords || savedUserCoords);
+
+    if (explicitCoords) {
+      lat = explicitCoords.lat;
+      lon = explicitCoords.lon;
+      detectedLocationName = explicitCoords.label || fallbackLocation || 'Maharashtra, India';
+      isLiveGps = true;
+    } else {
+      // If GPS permission is already granted (or user forced refresh), fetch fresh current GPS coords first
+      const livePos = await getDeviceCoords(force);
+      if (requestId !== latestWeatherRequestId) {
+        return globalWeatherData;
+      }
+
+      if (livePos) {
+        lat = livePos.lat;
+        lon = livePos.lon;
+        isLiveGps = true;
+        const geo = await reverseGeocodeCoords(lat, lon);
+        if (requestId !== latestWeatherRequestId) {
+          return globalWeatherData;
+        }
+        detectedLocationName = geo.label || fallbackLocation || `${lat.toFixed(2)}, ${lon.toFixed(2)}`;
+        savedUserCoords = {
+          lat,
+          lon,
+          city: geo.city,
+          district: geo.district,
+          state: geo.state,
+          label: detectedLocationName,
+        };
+        AsyncStorage.setItem(USER_COORDS_CACHE_KEY, JSON.stringify(savedUserCoords)).catch(() => {});
+      } else if (savedUserCoords) {
+        lat = savedUserCoords.lat;
+        lon = savedUserCoords.lon;
+        detectedLocationName = savedUserCoords.label || fallbackLocation || 'Maharashtra, India';
+        isLiveGps = true;
+      } else {
+        const geocodedProfile = await geocodeLocationString(fallbackLocation);
+        if (requestId !== latestWeatherRequestId) {
+          return globalWeatherData;
+        }
+        lat = geocodedProfile.lat;
+        lon = geocodedProfile.lon;
+        detectedLocationName = geocodedProfile.name;
+        isLiveGps = false;
+      }
+    }
+
+    // 3. Try fetching from OpenWeatherMap API (if configured), else Open-Meteo
+    let weatherResult = OPENWEATHER_API_KEY ? await fetchFromOpenWeather(lat, lon) : null;
 
     // 4. Fallback to Open-Meteo
     if (!weatherResult) {
       weatherResult = await fetchFromOpenMeteo(lat, lon);
     }
 
+    if (requestId !== latestWeatherRequestId) {
+      return globalWeatherData;
+    }
+
     if (weatherResult) {
       globalWeatherData = {
-        location: weatherResult.location || detectedLocationName,
+        location: isLiveGps ? detectedLocationName : (weatherResult.location || detectedLocationName),
         temperature: weatherResult.temperature ?? 28,
         feelsLike: weatherResult.feelsLike ?? weatherResult.temperature ?? 28,
         condition: weatherResult.condition || 'Sunny',
@@ -316,6 +718,7 @@ export async function refreshLiveWeather(fallbackLocation?: string, force = fals
         windSpeed: weatherResult.windSpeed ?? 10,
         isLoading: false,
         isLiveGps,
+        fallbackKey: fallbackLocation || lastFallbackLocationKey || undefined,
         lastUpdated: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         error: null,
       };
@@ -331,6 +734,9 @@ export async function refreshLiveWeather(fallbackLocation?: string, force = fals
       };
     }
   } catch (error: any) {
+    if (requestId !== latestWeatherRequestId) {
+      return globalWeatherData;
+    }
     console.error('[WeatherService] Failed to update live weather:', error);
     globalWeatherData = {
       ...globalWeatherData,
@@ -338,7 +744,9 @@ export async function refreshLiveWeather(fallbackLocation?: string, force = fals
       error: error?.message || 'Could not fetch weather',
     };
   } finally {
-    notifyWeatherListeners();
+    if (requestId === latestWeatherRequestId) {
+      notifyWeatherListeners();
+    }
   }
 
   return globalWeatherData;
@@ -369,22 +777,28 @@ export function initLiveWeather() {
 /**
  * React Hook for consuming live GPS weather in components
  */
-export function useLiveWeather(fallbackLocation?: string) {
+export function useLiveWeather(fallbackLocation?: string, enabled = true) {
   const [weather, setWeather] = useState<LiveWeatherData>(globalWeatherData);
 
   useEffect(() => {
     const listener = () => setWeather({ ...globalWeatherData });
     weatherListeners.add(listener);
 
-    // Initial non-blocking load in background
-    if (!globalWeatherData.lastUpdated) {
-      refreshLiveWeather(fallbackLocation).catch(() => {});
+    if (enabled) {
+      // Initial non-blocking load once auth/location context is ready (or when fallbackLocation changes)
+      if (
+        !globalWeatherData.lastUpdated ||
+        (fallbackLocation && fallbackLocation !== lastFallbackLocationKey) ||
+        (fallbackLocation && globalWeatherData.fallbackKey && globalWeatherData.fallbackKey !== fallbackLocation)
+      ) {
+        refreshLiveWeather(fallbackLocation).catch(() => {});
+      }
     }
 
     return () => {
       weatherListeners.delete(listener);
     };
-  }, [fallbackLocation]);
+  }, [fallbackLocation, enabled]);
 
   return {
     weather,

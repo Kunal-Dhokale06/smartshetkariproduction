@@ -102,6 +102,7 @@ model User {
   updatedAt       DateTime          @updatedAt
 
   crops           Crop[]
+  plots           Plot[]
   expenses        Expense[]
   sales           Sale[]
   diaryEntries    DiaryEntry[]
@@ -121,6 +122,27 @@ model User {
 }
 
 // -----------------------------------------------------------------------------
+// PLOT MODEL
+// -----------------------------------------------------------------------------
+
+model Plot {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @db.Uuid
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  plotNo    String   // e.g. "Plot 1", "1", "A-101"
+  name      String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  crops     Crop[]
+
+  @@unique([userId, plotNo])
+  @@index([userId])
+  @@map("plots")
+}
+
+// -----------------------------------------------------------------------------
 // CROP MODEL
 // -----------------------------------------------------------------------------
 
@@ -128,6 +150,10 @@ model Crop {
   id                  String       @id @default(uuid()) @db.Uuid
   userId              String       @db.Uuid
   user                User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  plotId              String?      @db.Uuid
+  plot                Plot?        @relation(fields: [plotId], references: [id], onDelete: SetNull)
+  plotNo              String?      // Cached plot number for quick filtering & reporting
   
   name                String       // e.g. Wheat, Cotton, Sugarcane, Tomato, Soybean
   variety             String?      // e.g. Lokwan, Bt Cotton, CO 86032
@@ -154,6 +180,7 @@ model Crop {
   @@index([userId, status])
   @@index([userId, season])
   @@index([userId, isDeleted])
+  @@index([userId, plotId])
   @@index([name])
   @@map("crops")
 }

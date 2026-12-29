@@ -1,16 +1,16 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { View, Text, StyleSheet, TouchableOpacity } from 'react-native';
 import { Bot, ArrowRight } from 'lucide-react-native';
-import { useRouter } from 'expo-router';
 import { colors, spacing, fontSize, fontWeight, borderRadius } from '../theme';
 import { useLanguage } from '../locales/languageContext';
+import { UnderDevelopmentModal } from './UnderDevelopmentModal';
 
 export const AIBanner: React.FC = () => {
-  const router = useRouter();
   const { t } = useLanguage();
+  const [devModalVisible, setDevModalVisible] = useState(false);
 
   const handleOpenAI = () => {
-    router.push('/(tabs)/ai-assistant');
+    setDevModalVisible(true);
   };
 
   return (
@@ -31,6 +31,12 @@ export const AIBanner: React.FC = () => {
           <Bot size={40} color={colors.primaryGreen} />
         </View>
       </View>
+
+      <UnderDevelopmentModal
+        visible={devModalVisible}
+        onClose={() => setDevModalVisible(false)}
+        title={t('aiAssistant') || 'AI Assistant'}
+      />
     </View>
   );
 };

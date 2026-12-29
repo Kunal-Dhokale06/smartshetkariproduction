@@ -40,6 +40,7 @@ export default function AddSaleScreen() {
   );
 
   const [cropName, setCropName]         = useState(activeCrops.length > 0 ? activeCrops[0].name : '');
+  const [selectedCropId, setSelectedCropId] = useState<string | undefined>(activeCrops.length > 0 ? activeCrops[0].id : undefined);
   const [quantity, setQuantity]         = useState('');
   const [unit, setUnit]                 = useState('Quintal');
   const [pricePerUnit, setPricePerUnit] = useState('');
@@ -69,6 +70,7 @@ export default function AddSaleScreen() {
   useEffect(() => {
     if (!cropName && activeCrops.length > 0) {
       setCropName(activeCrops[0].name);
+      setSelectedCropId(activeCrops[0].id);
     }
   }, [activeCrops]);
 
@@ -92,9 +94,9 @@ export default function AddSaleScreen() {
   const handleSave = async () => {
     if (isSaving || !validate()) return;
 
-    const matchedCrop = activeCrops.find(
-      (c: any) => c.name.trim().toLowerCase() === cropName.trim().toLowerCase()
-    );
+    const matchedCrop =
+      (selectedCropId ? activeCrops.find((c: any) => c.id === selectedCropId) : undefined) ||
+      activeCrops.find((c: any) => c.name.trim().toLowerCase() === cropName.trim().toLowerCase());
     const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     const validCropId = matchedCrop?.id && UUID_REGEX.test(matchedCrop.id) ? matchedCrop.id : undefined;
 
@@ -103,6 +105,8 @@ export default function AddSaleScreen() {
       await addSale({
         cropName:     cropName.trim(),
         cropId:       validCropId,
+        plotId:       matchedCrop?.plotId || undefined,
+        plotNo:       matchedCrop?.plotNo || undefined,
         quantity:     numQty,
         unit,
         pricePerUnit: numPrice,
@@ -181,9 +185,14 @@ export default function AddSaleScreen() {
           <CropDropdown
             label={`${t('cropLabel')} *`}
             value={cropName}
+            selectedCropId={selectedCropId}
             onChange={(selected) => {
               setCropName(selected);
               clearError('cropName');
+            }}
+            onSelectCrop={(cropObj) => {
+              setSelectedCropId(cropObj.id);
+              setCropName(cropObj.name);
             }}
             error={errors.cropName}
           />

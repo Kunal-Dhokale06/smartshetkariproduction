@@ -1,5 +1,6 @@
-import React from 'react';
+import React, { useCallback } from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, ActivityIndicator } from 'react-native';
+import { useFocusEffect } from 'expo-router';
 import {
   SunMedium,
   Droplets,
@@ -23,17 +24,28 @@ interface WeatherCardProps {
 
 export const WeatherCard: React.FC<WeatherCardProps> = ({ weather: propWeather }) => {
   const { t } = useLanguage();
-  const { user } = useAuth();
+  const { user, isLoading: isAuthLoading } = useAuth();
 
-  const fallbackUserLocation = user?.village
-    ? `${user.village}${user.district ? ', ' + user.district : ''}`
-    : user?.district
-    ? `${user.district}, Maharashtra`
-    : 'Maharashtra, India';
+  const fallbackUserLocation =
+    [user?.village, user?.taluka, user?.district]
+      .map((part) => part?.trim())
+      .filter(Boolean)
+      .join(', ') || 'Maharashtra, India';
 
-  const { weather, refresh } = useLiveWeather(fallbackUserLocation);
+  const { weather, refresh } = useLiveWeather(fallbackUserLocation, !isAuthLoading);
 
-  const displayLocation = weather.location || fallbackUserLocation;
+  useFocusEffect(
+    useCallback(() => {
+      if (!isAuthLoading) {
+        refresh(false).catch(() => {});
+      }
+    }, [isAuthLoading, fallbackUserLocation])
+  );
+
+  const displayLocation =
+    !isAuthLoading && !weather.isLiveGps && weather.fallbackKey && weather.fallbackKey !== fallbackUserLocation
+      ? fallbackUserLocation
+      : weather.location || fallbackUserLocation;
   const temperature = weather.temperature;
   const humidity = weather.humidity;
   const rainChance = weather.rainChance;

@@ -6,6 +6,37 @@ const formatISODate = (date: Date | null | undefined): string | null => (date ? 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const isValidUuid = (id?: string | null): id is string => Boolean(id && UUID_REGEX.test(id));
 
+async function resolveOrCreatePlot(
+  userId: string,
+  plotNo?: string | null,
+  plotId?: string | null
+): Promise<{ plotId: string | null; plotNo: string | null }> {
+  const cleanNo = typeof plotNo === 'string' ? plotNo.trim() : '';
+  if (cleanNo) {
+    const existing = await prisma.plot.findFirst({
+      where: { userId, plotNo: { equals: cleanNo, mode: 'insensitive' } },
+    });
+    if (existing) {
+      return { plotId: existing.id, plotNo: existing.plotNo };
+    }
+    const created = await prisma.plot.create({
+      data: { userId, plotNo: cleanNo },
+    });
+    return { plotId: created.id, plotNo: created.plotNo };
+  }
+
+  if (plotId && isValidUuid(plotId)) {
+    const found = await prisma.plot.findFirst({
+      where: { id: plotId, userId },
+    });
+    if (found) {
+      return { plotId: found.id, plotNo: found.plotNo };
+    }
+  }
+
+  return { plotId: null, plotNo: null };
+}
+
 export class CropController {
   /**
    * List all crops for authenticated farmer
@@ -14,7 +45,7 @@ export class CropController {
   static async list(req: AuthRequest, res: Response): Promise<any> {
     try {
       const userId = req.user!.id;
-      const { status, season } = req.query;
+      const { status, season, plotId, plotNo } = req.query;
 
       const where: any = { userId, isDeleted: false };
       if (status && typeof status === 'string') {
@@ -25,6 +56,11 @@ export class CropController {
       }
       if (season && typeof season === 'string') {
         where.season = season.toUpperCase();
+      }
+      if (plotId && typeof plotId === 'string' && isValidUuid(plotId)) {
+        where.plotId = plotId;
+      } else if (plotNo && typeof plotNo === 'string' && plotNo.trim()) {
+        where.plotNo = { equals: plotNo.trim(), mode: 'insensitive' };
       }
 
       const crops = await prisma.crop.findMany({
@@ -58,6 +94,8 @@ export class CropController {
           status: formattedStatus,
           iconName: crop.iconName,
           notes: crop.notes,
+          plotId: crop.plotId ?? null,
+          plotNo: crop.plotNo ?? null,
           isDeleted: (crop as any).isDeleted ?? false,
           deletedAt: (crop as any).deletedAt ? (crop as any).deletedAt.toISOString() : null,
           expensesCount: crop._count.expenses,
@@ -135,6 +173,8 @@ export class CropController {
         status: formattedStatus,
         iconName: crop.iconName,
         notes: crop.notes,
+        plotId: crop.plotId ?? null,
+        plotNo: crop.plotNo ?? null,
         isDeleted: crop.isDeleted,
         deletedAt: crop.deletedAt ? crop.deletedAt.toISOString() : null,
         expenses: crop.expenses.map((e) => ({ ...e, amount: Number(e.amount) })),
@@ -174,6 +214,8 @@ export class CropController {
         status,
         iconName,
         notes,
+        plotNo,
+        plotId,
       } = req.body;
 
       // Parse date safely
@@ -186,10 +228,13 @@ const normalizedStatus = status && allowedStatuses.includes(status.toUpperCase()
       const allowedSeasons = ['KHARIF','RABI','ZAID','YEAR_ROUND'];
 const normalizedSeason = season && allowedSeasons.includes(season.toUpperCase()) ? season.toUpperCase() as any : 'KHARIF';
 
+      const resolvedPlot = await resolveOrCreatePlot(userId, plotNo, plotId);
       const parsedArea = typeof area === 'number' ? area : parseFloat(String(area || '0').replace(/[^0-9.]/g, '')) || 0;
       const crop = await prisma.crop.create({
         data: {
           userId,
+          plotId: resolvedPlot.plotId,
+          plotNo: resolvedPlot.plotNo,
           name: name.trim(),
           variety: variety?.trim() || null,
           sowingDate: validSowingDate,
@@ -217,6 +262,8 @@ const normalizedSeason = season && allowedSeasons.includes(season.toUpperCase())
         status: formattedStatus,
         iconName: crop.iconName,
         notes: crop.notes,
+        plotId: crop.plotId ?? null,
+        plotNo: crop.plotNo ?? null,
         createdAt: crop.createdAt,
         updatedAt: crop.updatedAt,
       };
@@ -262,8 +309,15 @@ const normalizedSeason = season && allowedSeasons.includes(season.toUpperCase())
         status,
         iconName,
         notes,
+        plotNo,
+        plotId,
       } = req.body;
 
+      if (plotNo !== undefined || plotId !== undefined) {
+        const resolvedPlot = await resolveOrCreatePlot(userId, plotNo, plotId);
+        updateData.plotId = resolvedPlot.plotId;
+        updateData.plotNo = resolvedPlot.plotNo;
+      }
       if (name !== undefined) updateData.name = name.trim();
       if (variety !== undefined) updateData.variety = variety?.trim() || null;
       if (sowingDate !== undefined) {
@@ -303,6 +357,8 @@ const normalizedSeason = season && allowedSeasons.includes(season.toUpperCase())
         status: formattedStatus,
         iconName: crop.iconName,
         notes: crop.notes,
+        plotId: crop.plotId ?? null,
+        plotNo: crop.plotNo ?? null,
         createdAt: crop.createdAt,
         updatedAt: crop.updatedAt,
       };
@@ -351,6 +407,8 @@ const normalizedSeason = season && allowedSeasons.includes(season.toUpperCase())
           status: formattedStatus,
           iconName: crop.iconName,
           notes: crop.notes,
+          plotId: crop.plotId ?? null,
+          plotNo: crop.plotNo ?? null,
           isDeleted: true,
           deletedAt: crop.deletedAt ? crop.deletedAt.toISOString() : null,
           expensesCount: crop._count.expenses,
@@ -659,6 +717,84 @@ const normalizedSeason = season && allowedSeasons.includes(season.toUpperCase())
       );
     } catch (error: any) {
       return AppResponse.error(req, res, 'Failed to permanently delete crop', 500, error?.message);
+    }
+  }
+
+  /**
+   * List all unique Plots for the farmer with per-plot calculated Expenses, Sales & Net Profit.
+   * GET /api/v1/crops/plots
+   */
+  static async listPlots(req: AuthRequest, res: Response): Promise<any> {
+    try {
+      const userId = req.user!.id;
+
+      const [plots, crops, expenses, sales] = await Promise.all([
+        prisma.plot.findMany({
+          where: { userId },
+          orderBy: { plotNo: 'asc' },
+        }),
+        prisma.crop.findMany({
+          where: { userId, isDeleted: false },
+          select: { id: true, name: true, plotId: true, plotNo: true, area: true, areaUnit: true, status: true },
+        }),
+        prisma.expense.findMany({
+          where: { userId },
+          select: { id: true, cropId: true, cropName: true, amount: true },
+        }),
+        prisma.sale.findMany({
+          where: { userId },
+          select: { id: true, cropId: true, cropName: true, totalAmount: true },
+        }),
+      ]);
+
+      const plotCropIds = new Map<string, Set<string>>();
+      crops.forEach((c) => {
+        if (c.plotId) {
+          if (!plotCropIds.has(c.plotId)) plotCropIds.set(c.plotId, new Set());
+          plotCropIds.get(c.plotId)!.add(c.id);
+        }
+      });
+
+      const plotSummaries = plots.map((plot) => {
+        const linkedCropIds = plotCropIds.get(plot.id) || new Set<string>();
+        const plotCrops = crops.filter((c) => c.plotId === plot.id);
+
+        const totalExpenses = expenses
+          .filter((e) => e.cropId && linkedCropIds.has(e.cropId))
+          .reduce((sum, e) => sum + Number(e.amount || 0), 0);
+
+        const totalSales = sales
+          .filter((s) => s.cropId && linkedCropIds.has(s.cropId))
+          .reduce((sum, s) => sum + Number(s.totalAmount || 0), 0);
+
+        const netProfit = totalSales - totalExpenses;
+
+        return {
+          plotId: plot.id,
+          plotNo: plot.plotNo,
+          name: plot.name,
+          cropsCount: plotCrops.length,
+          crops: plotCrops.map((c) => ({
+            id: c.id,
+            name: c.name,
+            area: `${Number(c.area)} ${c.areaUnit}`,
+            status: c.status,
+          })),
+          totalExpenses,
+          totalSales,
+          netProfit,
+          profitMargin: totalSales > 0 ? Math.round((netProfit / totalSales) * 100) : 0,
+        };
+      });
+
+      return AppResponse.success(
+        req,
+        res,
+        plotSummaries,
+        `Retrieved ${plotSummaries.length} plots with calculations`
+      );
+    } catch (error: any) {
+      return AppResponse.error(req, res, 'Failed to fetch plot summaries', 500, error?.message);
     }
   }
 }

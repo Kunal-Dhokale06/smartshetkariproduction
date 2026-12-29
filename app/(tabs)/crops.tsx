@@ -1,16 +1,24 @@
 import React, { useState, useMemo, useCallback, memo } from 'react';
 import { View, Text, StyleSheet, FlatList, TouchableOpacity, Platform } from 'react-native';
-import { Menu, Plus, Trash2, Calendar, Maximize2 } from 'lucide-react-native';
+import { Menu, Plus, Trash2, Calendar, Maximize2, MapPin } from 'lucide-react-native';
 import { useRouter, useFocusEffect } from 'expo-router';
 import { Badge } from '../../components/ui/Badge';
 import { Card } from '../../components/ui/Card';
 import { EmptyState } from '../../components/ui/EmptyState';
+import { PlotFilterBar } from '../../components/ui/PlotFilterBar';
 import { colors, spacing, fontSize, fontWeight, borderRadius } from '../../theme';
 import { useCropsStore } from '../../data/cropsStore';
+import { useExpensesStore } from '../../data/expensesStore';
+import { useSalesStore } from '../../data/salesStore';
 import { Crop, CropStatus } from '../../types';
 import { useLanguage, TranslationKey } from '../../locales/languageContext';
 import { getCropMeta } from '../../utils/cropIcons';
-import { confirmAction, safeNavigate } from '../../utils';
+import { confirmAction, formatCurrency, safeNavigate } from '../../utils';
+import {
+  getUniquePlots,
+  filterCropsByPlot,
+  computePlotSummaries,
+} from '../../utils/plotCalculations';
 
 const FILTER_TABS: Array<'All' | CropStatus> = ['All', 'Growing', 'Harvested'];
 
@@ -59,6 +67,14 @@ const CropItem = memo(
             </View>
 
             <View style={styles.detailsRow}>
+              {crop.plotNo ? (
+                <View style={styles.detailItem}>
+                  <MapPin size={14} color={colors.primaryGreen} />
+                  <Text style={styles.plotBadgeText}>
+                    Plot {crop.plotNo}
+                  </Text>
+                </View>
+              ) : null}
               <View style={styles.detailItem}>
                 <Calendar size={14} color={colors.secondaryText} />
                 <Text style={styles.detailLabel}>{sowingDateLabel}:</Text>
@@ -94,22 +110,36 @@ CropItem.displayName = 'CropItem';
 export default function CropsScreen() {
   const router = useRouter();
   const { crops, deletedCrops, deleteCrop, refreshCrops } = useCropsStore();
+  const { expenses } = useExpensesStore();
+  const { sales } = useSalesStore();
   const { t } = useLanguage();
   const [selectedTab, setSelectedTab] = useState<'All' | CropStatus>('All');
+  const [selectedPlotKey, setSelectedPlotKey] = useState<string>('ALL');
 
   // Automatically refresh latest crops and trash state when screen is focused
   useFocusEffect(
     useCallback(() => {
-      refreshCrops(true).catch(() => {});
+      refreshCrops(false).catch(() => {});
     }, [refreshCrops])
   );
 
+  const plots = useMemo(() => getUniquePlots(crops), [crops]);
+  const plotSummaries = useMemo(
+    () => computePlotSummaries(crops, expenses, sales),
+    [crops, expenses, sales]
+  );
+  const selectedPlotSummary = useMemo(
+    () => (selectedPlotKey !== 'ALL' ? plotSummaries.find((p) => p.plotKey === selectedPlotKey) : undefined),
+    [plotSummaries, selectedPlotKey]
+  );
+
   const filteredCrops = useMemo(() => {
-    if (selectedTab === 'All') return crops;
-    return crops.filter(
+    const plotFiltered = filterCropsByPlot(crops, selectedPlotKey);
+    if (selectedTab === 'All') return plotFiltered;
+    return plotFiltered.filter(
       (c) => (c.status || '').toLowerCase() === selectedTab.toLowerCase()
     );
-  }, [crops, selectedTab]);
+  }, [crops, selectedTab, selectedPlotKey]);
 
   const handleOpenAddCrop = useCallback(() => safeNavigate(() => router.push('/add-crop')), [router]);
 
@@ -202,7 +232,7 @@ export default function CropsScreen() {
 
           <TouchableOpacity style={styles.addButton} onPress={handleOpenAddCrop} activeOpacity={0.8}>
             <Plus size={20} color={colors.white} />
-            <Text style={styles.addButtonText}>+ {t('addCrop')}</Text>
+            <Text style={styles.addButtonText}>{t('addCrop')}</Text>
           </TouchableOpacity>
         </View>
       </View>
@@ -225,6 +255,47 @@ export default function CropsScreen() {
           );
         })}
       </View>
+
+      {/* Plot Filter Bar */}
+      <PlotFilterBar
+        plots={plots}
+        selectedPlotKey={selectedPlotKey}
+        onSelectPlot={setSelectedPlotKey}
+      />
+
+      {/* Selected Plot Separate Financial Summary */}
+      {selectedPlotSummary && (
+        <View style={styles.plotSummaryCard}>
+          <Text style={styles.plotSummaryTitle}>
+            {t('plot')} {selectedPlotSummary.plotNo} ({selectedPlotSummary.cropsCount})
+          </Text>
+          <View style={styles.plotSummaryMetrics}>
+            <View style={styles.plotMetricItem}>
+              <Text style={styles.plotMetricLabel}>{t('expenses')}</Text>
+              <Text style={[styles.plotMetricVal, { color: '#EA580C' }]}>
+                {formatCurrency(selectedPlotSummary.totalExpenses)}
+              </Text>
+            </View>
+            <View style={styles.plotMetricItem}>
+              <Text style={styles.plotMetricLabel}>{t('sales')}</Text>
+              <Text style={[styles.plotMetricVal, { color: '#0284C7' }]}>
+                {formatCurrency(selectedPlotSummary.totalSales)}
+              </Text>
+            </View>
+            <View style={styles.plotMetricItem}>
+              <Text style={styles.plotMetricLabel}>{t('netProfit')}</Text>
+              <Text
+                style={[
+                  styles.plotMetricVal,
+                  { color: selectedPlotSummary.netProfit >= 0 ? colors.primaryGreen : colors.danger },
+                ]}
+              >
+                {formatCurrency(selectedPlotSummary.netProfit)}
+              </Text>
+            </View>
+          </View>
+        </View>
+      )}
 
       {/* Crop List */}
       <FlatList
@@ -420,5 +491,41 @@ const styles = StyleSheet.create({
     fontSize: fontSize.sm,
     fontWeight: fontWeight.bold,
     color: colors.danger,
+  },
+  plotBadgeText: {
+    fontSize: fontSize.xs,
+    fontWeight: fontWeight.bold,
+    color: colors.primaryGreen,
+  },
+  plotSummaryCard: {
+    marginHorizontal: spacing.lg,
+    marginBottom: spacing.sm,
+    padding: spacing.md,
+    backgroundColor: colors.white,
+    borderRadius: borderRadius.md,
+    borderWidth: 1,
+    borderColor: colors.primaryGreen,
+  },
+  plotSummaryTitle: {
+    fontSize: fontSize.xs,
+    fontWeight: fontWeight.bold,
+    color: colors.primaryGreen,
+    marginBottom: spacing.xs,
+  },
+  plotSummaryMetrics: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+  },
+  plotMetricItem: {
+    flex: 1,
+  },
+  plotMetricLabel: {
+    fontSize: 11,
+    color: colors.secondaryText,
+  },
+  plotMetricVal: {
+    fontSize: fontSize.sm,
+    fontWeight: fontWeight.bold,
+    marginTop: 2,
   },
 });

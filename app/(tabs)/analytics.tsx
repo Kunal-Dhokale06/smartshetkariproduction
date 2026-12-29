@@ -4,11 +4,18 @@ import { Menu, TrendingUp, TrendingDown, DollarSign, PieChart, BarChart3, LineCh
 import { useRouter } from 'expo-router';
 import Svg, { Path, Circle } from 'react-native-svg';
 import { Card } from '../../components/ui/Card';
+import { PlotFilterBar } from '../../components/ui/PlotFilterBar';
 import { colors, spacing, fontSize, fontWeight, borderRadius } from '../../theme';
 import { useLanguage } from '../../locales/languageContext';
 import { useExpensesStore } from '../../data/expensesStore';
 import { useSalesStore } from '../../data/salesStore';
+import { useCropsStore } from '../../data/cropsStore';
 import { formatCurrency, safeNavigate } from '../../utils';
+import {
+  getUniquePlots,
+  filterRecordsByPlot,
+  computePlotSummaries,
+} from '../../utils/plotCalculations';
 
 const FILTER_KEYS = [
   { labelKey: 'thisWeek', text: 'This Week', days: 7 },
@@ -34,8 +41,24 @@ export default function AnalyticsScreen() {
   const { t } = useLanguage();
   const { expenses } = useExpensesStore();
   const { sales } = useSalesStore();
+  const { crops } = useCropsStore();
 
   const [selectedFilter, setSelectedFilter] = useState('This Month');
+  const [selectedPlotKey, setSelectedPlotKey] = useState<string>('ALL');
+
+  const plots = useMemo(() => getUniquePlots(crops), [crops]);
+  const plotSummaries = useMemo(
+    () => computePlotSummaries(crops, expenses, sales),
+    [crops, expenses, sales]
+  );
+  const plotExpenses = useMemo(
+    () => filterRecordsByPlot(expenses, crops, selectedPlotKey),
+    [expenses, crops, selectedPlotKey]
+  );
+  const plotSales = useMemo(
+    () => filterRecordsByPlot(sales, crops, selectedPlotKey),
+    [sales, crops, selectedPlotKey]
+  );
 
   const activeDays = useMemo(
     () => FILTER_KEYS.find((f) => f.text === selectedFilter)?.days || 30,
@@ -50,8 +73,8 @@ export default function AnalyticsScreen() {
         return d ? d.getTime() >= cutoff : true;
       });
 
-    const rev = filterInRange(sales).reduce((sum, s) => sum + (Number(s.totalAmount) || 0), 0);
-    const exp = filterInRange(expenses).reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
+    const rev = filterInRange(plotSales).reduce((sum, s) => sum + (Number(s.totalAmount) || 0), 0);
+    const exp = filterInRange(plotExpenses).reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
     const prof = Math.max(0, rev - exp);
     const margin = rev > 0 ? Math.round((prof / rev) * 100) : 0;
 
@@ -61,7 +84,7 @@ export default function AnalyticsScreen() {
       displayProfit: Math.round(prof),
       marginPercentage: margin,
     };
-  }, [sales, expenses, activeDays]);
+  }, [plotSales, plotExpenses, activeDays]);
 
   // Compute rolling 6-month sums from the farmer's real records
   const { salesData, expensesData, maxSales, maxExpenses, totalSalesSeries, totalExpensesSeries } = useMemo(() => {
@@ -92,8 +115,8 @@ export default function AnalyticsScreen() {
       return buckets.map((b, i) => ({ monthKey: b.monthKey, amount: Math.round(sums[i]) }));
     };
 
-    const sData = computeMonthly(sales);
-    const eData = computeMonthly(expenses);
+    const sData = computeMonthly(plotSales);
+    const eData = computeMonthly(plotExpenses);
 
     const mSales = Math.max(...sData.map((d) => d.amount), 1000);
     const mExpenses = Math.max(...eData.map((d) => d.amount), 1000);
@@ -108,7 +131,7 @@ export default function AnalyticsScreen() {
       totalSalesSeries: tSales,
       totalExpensesSeries: tExpenses,
     };
-  }, [sales, expenses]);
+  }, [plotSales, plotExpenses]);
 
   return (
     <View style={styles.container}>
@@ -148,6 +171,13 @@ export default function AnalyticsScreen() {
             );
           })}
         </ScrollView>
+
+        {/* Plot Filter Pills */}
+        <PlotFilterBar
+          plots={plots}
+          selectedPlotKey={selectedPlotKey}
+          onSelectPlot={setSelectedPlotKey}
+        />
 
         {/* 4 Summary Metric Cards (2x2 Grid) */}
         <View style={styles.metricsGrid}>
@@ -287,6 +317,39 @@ export default function AnalyticsScreen() {
             </View>
           </View>
         </Card>
+
+        {/* Plot-wise Financial Breakdown */}
+        {plotSummaries.length > 0 && (
+          <Card style={styles.chartCard}>
+            <View style={styles.chartHeader}>
+              <Text style={styles.chartTitle}>{t('plotWiseSummary')}</Text>
+              <Text style={styles.chartTotal}>{plotSummaries.length} {t('plot')}</Text>
+            </View>
+            {plotSummaries.map((p) => (
+              <View key={p.plotKey} style={styles.plotRow}>
+                <View style={styles.plotRowLeft}>
+                  <Text style={styles.plotRowTitle}>{t('plot')} {p.plotNo}</Text>
+                  <Text style={styles.plotRowMeta} numberOfLines={1}>
+                    {p.cropNames.join(', ')}
+                  </Text>
+                </View>
+                <View style={styles.plotRowRight}>
+                  <Text style={styles.plotRowSub}>
+                    {t('sales')}: {formatCurrency(p.totalSales)} | {t('expenses')}: {formatCurrency(p.totalExpenses)}
+                  </Text>
+                  <Text
+                    style={[
+                      styles.plotRowProfit,
+                      { color: p.netProfit >= 0 ? colors.primaryGreen : colors.danger },
+                    ]}
+                  >
+                    {p.netProfit >= 0 ? '+' : '-'}{formatCurrency(Math.abs(p.netProfit))}
+                  </Text>
+                </View>
+              </View>
+            ))}
+          </Card>
+        )}
       </ScrollView>
     </View>
   );
@@ -447,5 +510,39 @@ const styles = StyleSheet.create({
   xAxisLabel: {
     fontSize: 10,
     color: colors.secondaryText,
+  },
+  plotRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: spacing.sm,
+    borderTopWidth: 1,
+    borderTopColor: colors.border,
+  },
+  plotRowLeft: {
+    flex: 1,
+    paddingRight: spacing.sm,
+  },
+  plotRowTitle: {
+    fontSize: fontSize.sm,
+    fontWeight: fontWeight.bold,
+    color: colors.primaryText,
+  },
+  plotRowMeta: {
+    fontSize: 11,
+    color: colors.secondaryText,
+    marginTop: 2,
+  },
+  plotRowRight: {
+    alignItems: 'flex-end',
+  },
+  plotRowSub: {
+    fontSize: 10,
+    color: colors.secondaryText,
+  },
+  plotRowProfit: {
+    fontSize: fontSize.sm,
+    fontWeight: fontWeight.bold,
+    marginTop: 2,
   },
 });

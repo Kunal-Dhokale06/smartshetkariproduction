@@ -10,6 +10,7 @@ const router = Router();
 router.use(requireAuth);
 
 router.get('/', CropController.list);
+router.get('/plots', CropController.listPlots);
 router.get('/trash', CropController.listTrash);
 router.get('/:id', CropController.getById);
 router.post('/', validateRequest(createCropSchema), CropController.create);

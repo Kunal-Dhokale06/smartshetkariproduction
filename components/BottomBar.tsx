@@ -1,16 +1,18 @@
-import React, { useRef } from 'react';
+import React, { useRef, useState } from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, Animated, Platform } from 'react-native';
 import { Home, Sprout, Camera, BookOpen, FileText } from 'lucide-react-native';
 import { useRouter, usePathname } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, spacing, fontSize, fontWeight, shadows } from '../theme';
 import { useLanguage } from '../locales/languageContext';
+import { UnderDevelopmentModal } from './UnderDevelopmentModal';
 
 export const BottomBar: React.FC = () => {
   const router = useRouter();
   const pathname = usePathname();
   const insets = useSafeAreaInsets();
   const { t } = useLanguage();
+  const [devModalVisible, setDevModalVisible] = useState(false);
 
   const scaleAnim = useRef(new Animated.Value(1)).current;
 
@@ -18,7 +20,6 @@ export const BottomBar: React.FC = () => {
   const isCropsActive = pathname.includes('crops');
   const isDiaryActive = pathname.includes('diary');
   const isReportsActive = pathname.includes('reports');
-  const isNavigatingRef = useRef(false);
 
   const handleNavigate = (path: string) => {
     // Avoid redundant navigation if already on this tab
@@ -50,13 +51,7 @@ export const BottomBar: React.FC = () => {
   };
 
   const handleScanBill = () => {
-    // Guard against duplicate push on rapid double-tap
-    if (isNavigatingRef.current || pathname === '/scan-bill') return;
-    isNavigatingRef.current = true;
-    router.push('/scan-bill');
-    setTimeout(() => {
-      isNavigatingRef.current = false;
-    }, 600);
+    setDevModalVisible(true);
   };
 
   const paddingBottom = Platform.OS === 'ios' ? Math.max(insets.bottom, 12) : spacing.xs;
@@ -138,6 +133,12 @@ export const BottomBar: React.FC = () => {
         </Text>
         {isReportsActive && <View style={[styles.activeDot, { backgroundColor: '#0284C7' }]} />}
       </TouchableOpacity>
+
+      <UnderDevelopmentModal
+        visible={devModalVisible}
+        onClose={() => setDevModalVisible(false)}
+        title={t('scanBill') || 'Camera'}
+      />
     </View>
   );
 };

@@ -1,11 +1,11 @@
-import React, { useMemo } from 'react';
-import { View, Text, StyleSheet, ScrollView, TouchableOpacity } from 'react-native';
-import { useRouter } from 'expo-router';
-import { Sprout, Banknote, ShoppingCart, ClipboardList, TrendingDown, TrendingUp, Receipt, Store } from 'lucide-react-native';
+import React, { useMemo, useState, useEffect, useCallback } from 'react';
+import { View, Text, StyleSheet, ScrollView, TouchableOpacity, Modal, ActivityIndicator } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { useRouter, useFocusEffect } from 'expo-router';
+import { Sprout, ClipboardList, TrendingDown, TrendingUp, Receipt, Store, Navigation } from 'lucide-react-native';
 import { Header } from '../../components/Header';
 import { WeatherCard } from '../../components/WeatherCard';
 import { AIBanner } from '../../components/AIBanner';
-import { Card } from '../../components/ui/Card';
 import { colors, spacing, fontSize, fontWeight, borderRadius } from '../../theme';
 
 import { formatCurrency, safeNavigate } from '../../utils';
@@ -13,14 +13,69 @@ import { useLanguage } from '../../locales/languageContext';
 import { useExpensesStore } from '../../data/expensesStore';
 import { useSalesStore } from '../../data/salesStore';
 import { useCropsStore } from '../../data/cropsStore';
+import { useAuth, LOCATION_PROMPT_PENDING_KEY } from '../../data/authStore';
+import { detectAndSaveLiveLocation, refreshLiveWeather, clearSavedLocationCoords } from '../../services/weatherService';
 
 export default function DashboardScreen() {
   const router = useRouter();
-  const { t } = useLanguage();
+  const { t, language } = useLanguage();
+  const { user } = useAuth();
 
   const { totalExpense } = useExpensesStore();
   const { totalSalesAmount } = useSalesStore();
   const { crops } = useCropsStore();
+
+  const [locationPopupVisible, setLocationPopupVisible] = useState(false);
+  const [isDetectingLocation, setIsDetectingLocation] = useState(false);
+
+  const checkPendingLocationPrompt = useCallback(() => {
+    AsyncStorage.getItem(LOCATION_PROMPT_PENDING_KEY)
+      .then((val) => {
+        if (val === '1') {
+          setLocationPopupVisible(true);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    checkPendingLocationPrompt();
+  }, [user?.id, checkPendingLocationPrompt]);
+
+  useFocusEffect(
+    useCallback(() => {
+      checkPendingLocationPrompt();
+    }, [checkPendingLocationPrompt])
+  );
+
+  const getFarmerLocationFallback = useCallback(() => {
+    const parts = [user?.village, user?.taluka, user?.district]
+      .map((part) => part?.trim())
+      .filter(Boolean);
+    return parts.length > 0 ? parts.join(', ') : undefined;
+  }, [user?.village, user?.taluka, user?.district]);
+
+  const handleAllowLocation = async () => {
+    setIsDetectingLocation(true);
+    try {
+      await AsyncStorage.removeItem(LOCATION_PROMPT_PENDING_KEY).catch(() => {});
+      const fallbackLoc = getFarmerLocationFallback();
+      const detected = await detectAndSaveLiveLocation(fallbackLoc);
+      if (!detected) {
+        await refreshLiveWeather(fallbackLoc, true);
+      }
+      setLocationPopupVisible(false);
+    } finally {
+      setIsDetectingLocation(false);
+    }
+  };
+
+  const handleSkipLocation = async () => {
+    await AsyncStorage.removeItem(LOCATION_PROMPT_PENDING_KEY).catch(() => {});
+    await clearSavedLocationCoords().catch(() => {});
+    setLocationPopupVisible(false);
+    refreshLiveWeather(getFarmerLocationFallback(), true).catch(() => {});
+  };
 
   const activeCropsCount = useMemo(
     () => crops.filter((c) => (c.status || '').toLowerCase() === 'growing' && !c.isDeleted).length,
@@ -222,6 +277,68 @@ export default function DashboardScreen() {
         {/* AI Assistant Banner */}
         <AIBanner />
       </ScrollView>
+
+      {/* Post-Signup Live Location Access Pop-up */}
+      <Modal
+        visible={locationPopupVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={handleSkipLocation}
+      >
+        <View style={styles.locBackdrop}>
+          <View style={styles.locCard}>
+            <View style={styles.locIconCircle}>
+              <Navigation size={28} color={colors.primaryGreen} />
+            </View>
+            <Text style={styles.locTitle}>
+              {language === 'mr'
+                ? 'लाइव्ह लोकेशन परवानगी द्या'
+                : language === 'hi'
+                ? 'लाइव लोकेशन की अनुमति दें'
+                : 'Allow Location Access'}
+            </Text>
+            <Text style={styles.locBody}>
+              {language === 'mr'
+                ? 'तुमच्या सध्याच्या ठिकाणानुसार अचूक तापमान, पाऊस आणि हवामानाची माहिती दाखवण्यासाठी लोकेशन सुरू करा.'
+                : language === 'hi'
+                ? 'आपके वर्तमान स्थान के अनुसार सटीक तापमान, बारिश और मौसम की जानकारी दिखाने के लिए लोकेशन चालू करें।'
+                : 'Allow SmartShetkari to access your live location so temperature, humidity, rainfall, and farm weather match your exact area.'}
+            </Text>
+
+            <TouchableOpacity
+              style={[styles.locAllowBtn, isDetectingLocation && { opacity: 0.7 }]}
+              onPress={handleAllowLocation}
+              disabled={isDetectingLocation}
+              activeOpacity={0.85}
+            >
+              {isDetectingLocation ? (
+                <ActivityIndicator color={colors.white} size="small" />
+              ) : (
+                <>
+                  <Navigation size={16} color={colors.white} />
+                  <Text style={styles.locAllowText}>
+                    {language === 'mr'
+                      ? 'लोकेशन सुरू करा'
+                      : language === 'hi'
+                      ? 'लोकेशन चालू करें'
+                      : 'Allow Location'}
+                  </Text>
+                </>
+              )}
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.locSkipBtn}
+              onPress={handleSkipLocation}
+              disabled={isDetectingLocation}
+            >
+              <Text style={styles.locSkipText}>
+                {language === 'mr' ? 'आत्ता नको' : language === 'hi' ? 'अभी नहीं' : 'Not Now'}
+              </Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -353,5 +470,61 @@ const styles = StyleSheet.create({
   changeText: {
     fontSize: 11,
     fontWeight: fontWeight.bold,
+  },
+  locBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.5)',
+    justifyContent: 'center',
+    padding: spacing.lg,
+  },
+  locCard: {
+    backgroundColor: colors.white,
+    borderRadius: 20,
+    padding: spacing.xl,
+    gap: spacing.md,
+  },
+  locIconCircle: {
+    width: 56,
+    height: 56,
+    borderRadius: 28,
+    backgroundColor: colors.lightGreen,
+    alignItems: 'center',
+    justifyContent: 'center',
+    alignSelf: 'center',
+  },
+  locTitle: {
+    fontSize: fontSize.lg,
+    fontWeight: fontWeight.bold,
+    color: colors.primaryText,
+    textAlign: 'center',
+  },
+  locBody: {
+    fontSize: fontSize.sm,
+    color: colors.secondaryText,
+    textAlign: 'center',
+    lineHeight: 20,
+  },
+  locAllowBtn: {
+    backgroundColor: colors.primaryGreen,
+    borderRadius: borderRadius.md,
+    paddingVertical: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  locAllowText: {
+    color: colors.white,
+    fontSize: fontSize.md,
+    fontWeight: fontWeight.bold,
+  },
+  locSkipBtn: {
+    paddingVertical: 8,
+    alignItems: 'center',
+  },
+  locSkipText: {
+    color: colors.secondaryText,
+    fontSize: fontSize.sm,
+    fontWeight: fontWeight.semibold,
   },
 });

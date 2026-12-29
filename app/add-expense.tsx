@@ -22,6 +22,7 @@ import { addExpense } from '../data/expensesStore';
 import { useCropsStore } from '../data/cropsStore';
 import { useLanguage, TranslationKey } from '../locales/languageContext';
 import { safeNavigate } from '../utils';
+import { UnderDevelopmentModal } from '../components/UnderDevelopmentModal';
 
 type Category = 'Fertilizer' | 'Seeds' | 'Pesticide' | 'Labor' | 'Irrigation' | 'Other';
 
@@ -48,14 +49,17 @@ export default function AddExpenseScreen() {
   const [amount, setAmount] = useState('');
   const [category, setCategory] = useState<Category>('Fertilizer');
   const [crop, setCrop] = useState(crops.length > 0 ? crops[0].name : '');
+  const [selectedCropId, setSelectedCropId] = useState<string | undefined>(crops.length > 0 ? crops[0].id : undefined);
   const [date, setDate] = useState(getTodayString());
   const [notes, setNotes] = useState('');
   const [isSaving, setIsSaving] = useState(false);
+  const [devModalVisible, setDevModalVisible] = useState(false);
   const [errors, setErrors] = useState<{ title?: string; amount?: string; crop?: string }>({});
 
   useEffect(() => {
     if (!crop && crops.length > 0) {
       setCrop(crops[0].name);
+      setSelectedCropId(crops[0].id);
     }
   }, [crops]);
 
@@ -72,9 +76,9 @@ export default function AddExpenseScreen() {
   const handleSave = async () => {
     if (isSaving || !validate()) return;
 
-    const matchedCrop = crops.find(
-      (c) => c.name.trim().toLowerCase() === crop.trim().toLowerCase()
-    );
+    const matchedCrop =
+      (selectedCropId ? crops.find((c) => c.id === selectedCropId) : undefined) ||
+      crops.find((c) => c.name.trim().toLowerCase() === crop.trim().toLowerCase());
     const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     const validCropId = matchedCrop?.id && UUID_REGEX.test(matchedCrop.id) ? matchedCrop.id : undefined;
 
@@ -86,6 +90,8 @@ export default function AddExpenseScreen() {
         category,
         crop: crop.trim(),
         cropId: validCropId,
+        plotId: matchedCrop?.plotId || undefined,
+        plotNo: matchedCrop?.plotNo || undefined,
         date: date.trim() || getTodayString(),
       });
       handleClose();
@@ -113,7 +119,7 @@ export default function AddExpenseScreen() {
   }, []);
 
   const handleScanBill = () => {
-    safeNavigate(() => router.push('/scan-bill'));
+    setDevModalVisible(true);
   };
 
   const getCategoryLabel = (key: string): string => {
@@ -187,9 +193,14 @@ export default function AddExpenseScreen() {
           <CropDropdown
             label={`${t('associatedCrop')} *`}
             value={crop}
+            selectedCropId={selectedCropId}
             onChange={(selectedCrop) => {
               setCrop(selectedCrop);
               if (errors.crop) setErrors({ ...errors, crop: undefined });
+            }}
+            onSelectCrop={(cropObj) => {
+              setSelectedCropId(cropObj.id);
+              setCrop(cropObj.name);
             }}
             error={errors.crop}
           />
@@ -286,6 +297,12 @@ export default function AddExpenseScreen() {
           </View>
         </ScrollView>
       </KeyboardAvoidingView>
+
+      <UnderDevelopmentModal
+        visible={devModalVisible}
+        onClose={() => setDevModalVisible(false)}
+        title={t('scanBill') || 'Camera'}
+      />
     </SafeAreaView>
   );
 }

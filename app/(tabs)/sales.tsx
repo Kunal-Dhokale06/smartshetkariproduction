@@ -1,12 +1,15 @@
-import React, { useCallback, memo } from 'react';
+import React, { useCallback, memo, useState, useMemo } from 'react';
 import { View, Text, StyleSheet, FlatList, TouchableOpacity, Platform } from 'react-native';
 import { Menu, Plus, ShoppingCart, Store, TrendingUp, Trash2 } from 'lucide-react-native';
 import { useRouter } from 'expo-router';
 import { Card } from '../../components/ui/Card';
 import { EmptyState } from '../../components/ui/EmptyState';
+import { PlotFilterBar } from '../../components/ui/PlotFilterBar';
 import { colors, spacing, fontSize, fontWeight, borderRadius } from '../../theme';
 import { useSalesStore } from '../../data/salesStore';
+import { useCropsStore } from '../../data/cropsStore';
 import { formatCurrency, confirmAction, safeNavigate } from '../../utils';
+import { getUniquePlots, filterRecordsByPlot } from '../../utils/plotCalculations';
 import { useLanguage, TranslationKey } from '../../locales/languageContext';
 import { getCropMeta } from '../../utils/cropIcons';
 import { Sale } from '../../types';
@@ -74,8 +77,20 @@ SaleItem.displayName = 'SaleItem';
 
 export default function SalesScreen() {
   const router = useRouter();
-  const { sales, totalSalesAmount, deleteSale } = useSalesStore();
+  const { sales, deleteSale } = useSalesStore();
+  const { crops } = useCropsStore();
   const { t } = useLanguage();
+  const [selectedPlotKey, setSelectedPlotKey] = useState<string>('ALL');
+
+  const plots = useMemo(() => getUniquePlots(crops), [crops]);
+  const filteredSales = useMemo(
+    () => filterRecordsByPlot(sales, crops, selectedPlotKey),
+    [sales, crops, selectedPlotKey]
+  );
+  const filteredTotalSales = useMemo(
+    () => filteredSales.reduce((sum, s) => sum + (Number(s.totalAmount) || 0), 0),
+    [filteredSales]
+  );
 
   const handleOpenAddSale = useCallback(() => {
     safeNavigate(() => router.push('/add-sale'));
@@ -148,7 +163,7 @@ export default function SalesScreen() {
           <View style={styles.summaryTopRow}>
             <View>
               <Text style={styles.summaryLabel}>{t('totalSales')}</Text>
-              <Text style={styles.summaryAmount}>{formatCurrency(totalSalesAmount)}</Text>
+              <Text style={styles.summaryAmount}>{formatCurrency(filteredTotalSales)}</Text>
             </View>
             <View style={[styles.iconCircle, { backgroundColor: '#E0F2FE' }]}>
               <Store size={32} color="#0284C7" />
@@ -166,7 +181,7 @@ export default function SalesScreen() {
         <Text style={styles.sectionTitle}>{t('recentMarketSales')}</Text>
       </>
     ),
-    [t, totalSalesAmount]
+    [t, filteredTotalSales]
   );
 
   const ListEmpty = useCallback(
@@ -196,8 +211,14 @@ export default function SalesScreen() {
         </TouchableOpacity>
       </View>
 
+      <PlotFilterBar
+        plots={plots}
+        selectedPlotKey={selectedPlotKey}
+        onSelectPlot={setSelectedPlotKey}
+      />
+
       <FlatList
-        data={sales}
+        data={filteredSales}
         keyExtractor={keyExtractor}
         renderItem={renderSaleItem}
         ListHeaderComponent={ListHeader}

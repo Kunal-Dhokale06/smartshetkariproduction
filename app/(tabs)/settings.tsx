@@ -9,6 +9,7 @@ import {
   Switch,
   Modal,
   Pressable,
+  Image,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
@@ -24,7 +25,6 @@ import {
   Info,
   LogOut,
   ChevronRight,
-  Sprout,
   RefreshCw,
   X,
   Check,
@@ -275,7 +275,11 @@ export default function SettingsScreen() {
         <TouchableOpacity activeOpacity={0.8} onPress={() => safeNavigate(() => router.push('/profile'))}>
           <Card style={styles.profileSummaryCard}>
             <View style={styles.avatarCircle}>
-              <Sprout size={28} color={colors.primaryGreen} />
+              <Image
+                source={require('../../assets/logo.png')}
+                style={{ width: 48, height: 48 }}
+                resizeMode="contain"
+              />
             </View>
             <View style={styles.profileSummaryContent}>
               <Text style={styles.profileName}>{user?.name || 'Kunal Deshmukh'}</Text>

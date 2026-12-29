@@ -232,6 +232,23 @@ class ApiService {
     throw new Error(res.message || 'Failed to fetch crops from backend');
   }
 
+  async getPlots(): Promise<Array<{
+    plotId: string;
+    plotNo: string;
+    name?: string | null;
+    cropsCount: number;
+    totalExpenses: number;
+    totalSales: number;
+    netProfit: number;
+    profitMargin: number;
+  }>> {
+    const res = await this.request<any[]>('/crops/plots', { method: 'GET' });
+    if (res.success && Array.isArray(res.data)) {
+      return res.data;
+    }
+    return [];
+  }
+
   async createCrop(crop: Omit<Crop, 'id'>): Promise<Crop> {
     const res = await this.request<Crop>('/crops', {
       method: 'POST',

@@ -5,6 +5,7 @@ import { resetCropsForUser } from './cropsStore';
 import { resetExpensesForUser } from './expensesStore';
 import { resetSalesForUser } from './salesStore';
 import { resetDiaryForUser } from '../services/diaryStorage';
+import { clearSavedLocationCoords } from '../services/weatherService';
 
 export interface AuthUser {
   id: string;
@@ -24,6 +25,7 @@ export interface AuthUser {
 
 const USER_STORAGE_KEY = '@smartshetkari_auth_user_v1';
 const TOKEN_STORAGE_KEY = '@smartshetkari_auth_token_v1';
+export const LOCATION_PROMPT_PENDING_KEY = '@smartshetkari_prompt_location_on_enter_v1';
 
 let globalUser: AuthUser | null = null;
 let globalToken: string | null = null;
@@ -112,6 +114,8 @@ export async function loginUser(identifier: string, password: string): Promise<A
 
     await AsyncStorage.setItem(TOKEN_STORAGE_KEY, res.token);
     await AsyncStorage.setItem(USER_STORAGE_KEY, JSON.stringify(res.user));
+    await clearSavedLocationCoords();
+    await AsyncStorage.setItem(LOCATION_PROMPT_PENDING_KEY, '1');
     api.setAuthHeader(res.token);
 
     // Non-blocking initialization of user data stores in background
@@ -162,6 +166,8 @@ export async function registerUser(payload: {
 
     await AsyncStorage.setItem(TOKEN_STORAGE_KEY, res.token);
     await AsyncStorage.setItem(USER_STORAGE_KEY, JSON.stringify(res.user));
+    await clearSavedLocationCoords();
+    await AsyncStorage.setItem(LOCATION_PROMPT_PENDING_KEY, '1');
     api.setAuthHeader(res.token);
 
     // Non-blocking initialization of user data stores in background
@@ -201,6 +207,7 @@ export async function logoutUser(): Promise<void> {
       TOKEN_STORAGE_KEY,
       USER_STORAGE_KEY,
     ]).catch(() => {});
+    clearSavedLocationCoords().catch(() => {});
 
     // Clear in-memory stores and user cache in background without delaying auth transition
     Promise.allSettled([
@@ -234,6 +241,14 @@ export async function updateUserProfile(updates: Partial<AuthUser>): Promise<Aut
   const updated = await api.updateProfile(updates);
   globalUser = { ...(globalUser || {}), ...updated } as AuthUser;
   await AsyncStorage.setItem(USER_STORAGE_KEY, JSON.stringify(globalUser));
+  if (
+    updates.village !== undefined ||
+    updates.taluka !== undefined ||
+    updates.district !== undefined ||
+    updates.state !== undefined
+  ) {
+    await clearSavedLocationCoords().catch(() => {});
+  }
   notify();
   return globalUser;
 }

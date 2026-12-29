@@ -11,6 +11,7 @@ import {
 import { ChevronDown, Check, Sprout, Plus } from 'lucide-react-native';
 import { useRouter } from 'expo-router';
 import { useCropsStore } from '../../data/cropsStore';
+import { Crop } from '../../types';
 import { colors, spacing, fontSize, fontWeight, borderRadius, shadows } from '../../theme';
 import { getCropMeta } from '../../utils/cropIcons';
 import { safeNavigate } from '../../utils';
@@ -19,7 +20,9 @@ import { useLanguage, TranslationKey } from '../../locales/languageContext';
 interface CropDropdownProps {
   label?: string;
   value: string;
+  selectedCropId?: string;
   onChange: (cropName: string) => void;
+  onSelectCrop?: (crop: Crop) => void;
   error?: string;
   includeGeneral?: boolean;
 }
@@ -27,7 +30,9 @@ interface CropDropdownProps {
 export const CropDropdown: React.FC<CropDropdownProps> = ({
   label,
   value,
+  selectedCropId,
   onChange,
+  onSelectCrop,
   error,
 }) => {
   const router = useRouter();
@@ -37,14 +42,18 @@ export const CropDropdown: React.FC<CropDropdownProps> = ({
   const { crops } = useCropsStore();
   const cropOptions = crops;
 
-  const selected = cropOptions.find((c) => c.name.toLowerCase() === value.toLowerCase()) || (value ? { id: 'custom', name: value } : undefined);
-  const selectedMeta = selected ? getCropMeta(selected.name) : null;
+  const selected =
+    (selectedCropId ? cropOptions.find((c) => c.id === selectedCropId) : undefined) ||
+    cropOptions.find((c) => c.name.toLowerCase() === value.toLowerCase()) ||
+    (value ? ({ id: 'custom', name: value, plotNo: undefined } as Partial<Crop>) : undefined);
+  const selectedMeta = selected?.name ? getCropMeta(selected.name) : null;
   const SelectedIcon = selectedMeta ? selectedMeta.icon : Sprout;
 
-  const formatCropDisplayName = (cropName: string): string => {
+  const formatCropDisplayName = (cropName: string, plotNo?: string | null): string => {
     const key = cropName.toLowerCase() as TranslationKey;
     const translated = t(key);
-    return translated !== key ? translated : cropName;
+    const base = translated !== key ? translated : cropName;
+    return plotNo ? `${base} (${t('plot')} ${plotNo})` : base;
   };
 
   const handleGoToAddCrop = () => {
@@ -74,7 +83,7 @@ export const CropDropdown: React.FC<CropDropdownProps> = ({
             />
           </View>
           <Text style={[styles.triggerText, !selected && styles.triggerPlaceholder]}>
-            {selected ? formatCropDisplayName(selected.name) : t('selectCropClick')}
+            {selected?.name ? formatCropDisplayName(selected.name, selected.plotNo) : t('selectCropClick')}
           </Text>
         </View>
         <ChevronDown size={20} color={colors.secondaryText} />
@@ -118,16 +127,19 @@ export const CropDropdown: React.FC<CropDropdownProps> = ({
                 keyExtractor={(item) => item.id}
                 contentContainerStyle={styles.listContent}
                 renderItem={({ item }) => {
-                  const isActive = item.name.toLowerCase() === value.toLowerCase();
+                  const isActive = selectedCropId
+                    ? item.id === selectedCropId
+                    : item.name.toLowerCase() === value.toLowerCase();
                   const meta = getCropMeta(item.name);
                   const ItemIcon = meta.icon;
-                  const cropDisplayName = formatCropDisplayName(item.name);
+                  const cropDisplayName = formatCropDisplayName(item.name, item.plotNo);
 
                   return (
                     <TouchableOpacity
                       style={[styles.optionRow, isActive && styles.optionRowActive]}
                       onPress={() => {
                         onChange(item.name);
+                        onSelectCrop?.(item);
                         setOpen(false);
                       }}
                       activeOpacity={0.75}

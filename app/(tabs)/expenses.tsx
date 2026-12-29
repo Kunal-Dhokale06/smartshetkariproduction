@@ -1,4 +1,4 @@
-import React, { useCallback, memo } from 'react';
+import React, { useCallback, memo, useState, useMemo } from 'react';
 import { View, Text, StyleSheet, FlatList, TouchableOpacity, Platform } from 'react-native';
 import {
   Menu, Plus, Package, Sprout, ShieldAlert, Users, Droplets, Banknote, TrendingDown, Trash2, Receipt,
@@ -6,9 +6,12 @@ import {
 import { useRouter } from 'expo-router';
 import { Card } from '../../components/ui/Card';
 import { EmptyState } from '../../components/ui/EmptyState';
+import { PlotFilterBar } from '../../components/ui/PlotFilterBar';
 import { colors, spacing, fontSize, fontWeight, borderRadius } from '../../theme';
 import { useExpensesStore } from '../../data/expensesStore';
+import { useCropsStore } from '../../data/cropsStore';
 import { formatCurrency, confirmAction, safeNavigate } from '../../utils';
+import { getUniquePlots, filterRecordsByPlot } from '../../utils/plotCalculations';
 import { useLanguage, TranslationKey } from '../../locales/languageContext';
 import { getCropMeta } from '../../utils/cropIcons';
 import { Expense } from '../../types';
@@ -88,8 +91,20 @@ ExpenseItem.displayName = 'ExpenseItem';
 
 export default function ExpensesScreen() {
   const router = useRouter();
-  const { expenses, totalExpense, deleteExpense } = useExpensesStore();
+  const { expenses, deleteExpense } = useExpensesStore();
+  const { crops } = useCropsStore();
   const { t } = useLanguage();
+  const [selectedPlotKey, setSelectedPlotKey] = useState<string>('ALL');
+
+  const plots = useMemo(() => getUniquePlots(crops), [crops]);
+  const filteredExpenses = useMemo(
+    () => filterRecordsByPlot(expenses, crops, selectedPlotKey),
+    [expenses, crops, selectedPlotKey]
+  );
+  const filteredTotalExpense = useMemo(
+    () => filteredExpenses.reduce((sum, e) => sum + (Number(e.amount) || 0), 0),
+    [filteredExpenses]
+  );
 
   const handleOpenAddExpense = useCallback(() => {
     safeNavigate(() => router.push('/add-expense'));
@@ -141,7 +156,7 @@ export default function ExpensesScreen() {
           <View style={styles.summaryTopRow}>
             <View>
               <Text style={styles.summaryLabel}>{t('totalExpenses')}</Text>
-              <Text style={styles.summaryAmount}>{formatCurrency(totalExpense)}</Text>
+              <Text style={styles.summaryAmount}>{formatCurrency(filteredTotalExpense)}</Text>
             </View>
             <View style={styles.summaryIconCircle}>
               <Banknote size={32} color="#D97706" />
@@ -159,7 +174,7 @@ export default function ExpensesScreen() {
         <Text style={styles.sectionTitle}>{t('recentExpenses')}</Text>
       </>
     ),
-    [t, totalExpense]
+    [t, filteredTotalExpense]
   );
 
   const ListEmpty = useCallback(
@@ -189,8 +204,14 @@ export default function ExpensesScreen() {
         </TouchableOpacity>
       </View>
 
+      <PlotFilterBar
+        plots={plots}
+        selectedPlotKey={selectedPlotKey}
+        onSelectPlot={setSelectedPlotKey}
+      />
+
       <FlatList
-        data={expenses}
+        data={filteredExpenses}
         keyExtractor={keyExtractor}
         renderItem={renderExpenseItem}
         ListHeaderComponent={ListHeader}

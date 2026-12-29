@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useCallback } from 'react';
 import {
   View,
   Text,
@@ -26,8 +26,9 @@ import {
   Award,
   Sparkles,
   ChevronRight,
+  MapPin,
 } from 'lucide-react-native';
-import { useRouter } from 'expo-router';
+import { useRouter, useFocusEffect } from 'expo-router';
 import { Card } from '../../components/ui/Card';
 import { colors, spacing, fontSize, fontWeight, borderRadius, shadows } from '../../theme';
 import { useLanguage, TranslationKey } from '../../locales/languageContext';
@@ -36,6 +37,7 @@ import { useExpensesStore } from '../../data/expensesStore';
 import { useSalesStore } from '../../data/salesStore';
 import { getCropMeta } from '../../utils/cropIcons';
 import { formatCurrency, safeNavigate } from '../../utils';
+import { computePlotSummaries, filterRecordsByPlot, PlotFinancialSummary } from '../../utils/plotCalculations';
 import { useAuth } from '../../data/authStore';
 import {
   ReportType,
@@ -46,8 +48,44 @@ import {
   translateCategory,
 } from '../../services/reportGenerator';
 
-const YEARS = ['2026', '2025', '2024'] as const;
-type YearType = typeof YEARS[number];
+function extractRecordYear(dateStr?: string): string | null {
+  if (!dateStr) return null;
+  const match = String(dateStr).match(/\b((?:19|20)\d{2})\b/);
+  if (match?.[1]) return match[1];
+  const parsed = new Date(dateStr);
+  if (!isNaN(parsed.getTime())) {
+    return String(parsed.getFullYear());
+  }
+  return null;
+}
+
+function buildAvailableYears(
+  currentYear: number,
+  expenses: { date?: string }[],
+  sales: { date?: string }[],
+  crops: { sowingDate?: string }[]
+): string[] {
+  const yearSet = new Set<number>();
+  const minFloorYear = Math.min(2024, currentYear - 2);
+  for (let y = currentYear; y >= minFloorYear; y--) {
+    yearSet.add(y);
+  }
+  for (const e of expenses) {
+    const y = Number(extractRecordYear(e.date));
+    if (y >= 2000 && y <= currentYear + 1) yearSet.add(y);
+  }
+  for (const s of sales) {
+    const y = Number(extractRecordYear(s.date));
+    if (y >= 2000 && y <= currentYear + 1) yearSet.add(y);
+  }
+  for (const c of crops) {
+    const y = Number(extractRecordYear(c.sowingDate));
+    if (y >= 2000 && y <= currentYear + 1) yearSet.add(y);
+  }
+  return Array.from(yearSet)
+    .sort((a, b) => b - a)
+    .map(String);
+}
 
 interface PreviewModalData {
   type: ReportType;
@@ -69,11 +107,25 @@ export default function ReportsScreen() {
   const router = useRouter();
   const { t, language } = useLanguage();
   const { user } = useAuth();
-  const [selectedYear, setSelectedYear] = useState<YearType>('2026');
+  const [currentYear, setCurrentYear] = useState<number>(() => new Date().getFullYear());
+  const [selectedYear, setSelectedYear] = useState<string>(() => String(new Date().getFullYear()));
+  const [userSelectedCustomYear, setUserSelectedCustomYear] = useState(false);
 
   const { crops } = useCropsStore();
   const { expenses } = useExpensesStore();
   const { sales } = useSalesStore();
+
+  useFocusEffect(
+    useCallback(() => {
+      const actualYear = new Date().getFullYear();
+      if (actualYear !== currentYear) {
+        setCurrentYear(actualYear);
+        if (!userSelectedCustomYear) {
+          setSelectedYear(String(actualYear));
+        }
+      }
+    }, [currentYear, userSelectedCustomYear])
+  );
 
   const [previewData, setPreviewData] = useState<PreviewModalData | null>(null);
   const [downloadSuccess, setDownloadSuccess] = useState<string | null>(null);
@@ -101,18 +153,33 @@ export default function ReportsScreen() {
     () =>
       expenses.filter((e) => {
         const cName = (e.crop || (e as any).cropName || '').trim().toLowerCase();
-        if (!cName || cName === 'general') return true;
-        return (e.cropId && activeCropIds.has(e.cropId)) || activeCropNames.has(cName);
+        const matchesCrop =
+          !cName ||
+          cName === 'general' ||
+          (e.cropId && activeCropIds.has(e.cropId)) ||
+          activeCropNames.has(cName);
+        if (!matchesCrop) return false;
+        const recYear = extractRecordYear(e.date);
+        return !recYear || recYear === selectedYear;
       }),
-    [expenses, activeCropNames, activeCropIds]
+    [expenses, activeCropNames, activeCropIds, selectedYear]
   );
   const activeSales = useMemo(
     () =>
       sales.filter((s) => {
         const cName = (s.cropName || (s as any).crop || '').trim().toLowerCase();
-        return (s.cropId && activeCropIds.has(s.cropId)) || (cName && activeCropNames.has(cName));
+        const matchesCrop =
+          (s.cropId && activeCropIds.has(s.cropId)) || (cName && activeCropNames.has(cName));
+        if (!matchesCrop) return false;
+        const recYear = extractRecordYear(s.date);
+        return !recYear || recYear === selectedYear;
       }),
-    [sales, activeCropNames, activeCropIds]
+    [sales, activeCropNames, activeCropIds, selectedYear]
+  );
+
+  const availableYears = useMemo(
+    () => buildAvailableYears(currentYear, expenses, sales, activeCrops),
+    [currentYear, expenses, sales, activeCrops]
   );
 
   const activeTotalExpenses = useMemo(
@@ -122,6 +189,11 @@ export default function ReportsScreen() {
   const activeTotalSales = useMemo(
     () => activeSales.reduce((sum, s) => sum + (Number(s.totalAmount) || 0), 0),
     [activeSales]
+  );
+
+  const plotSummaries = useMemo(
+    () => computePlotSummaries(activeCrops, activeExpenses, activeSales),
+    [activeCrops, activeExpenses, activeSales]
   );
 
   const dict = getDictionary(language);
@@ -367,6 +439,37 @@ export default function ReportsScreen() {
     });
   };
 
+  // 5. Plot Performance Report Preview
+  const handleOpenPlotReport = (plot: PlotFinancialSummary) => {
+    const plotExps = filterRecordsByPlot(activeExpenses, activeCrops, plot.plotKey);
+    const plotSls = filterRecordsByPlot(activeSales, activeCrops, plot.plotKey);
+    const isProfit = plot.netProfit >= 0;
+
+    setPreviewData({
+      type: 'farm_audit',
+      title: `${t('plot')} ${plot.plotNo} (FY ${selectedYear})`,
+      subtitle: `${farmerSubtitle} · ${plot.cropNames.join(', ')}`,
+      year: selectedYear,
+      items: [
+        { label: t('plotNo'), value: plot.plotNo, isBold: true },
+        { label: dict.totalRevenue, value: formatCurrency(plot.totalSales), isBold: true, highlight: 'green' },
+        { label: dict.totalExpenses, value: formatCurrency(plot.totalExpenses), isBold: true, highlight: 'orange' },
+        { label: dict.salesHead, value: `${plotSls.length} ${language === 'mr' ? 'विक्री नोंदी' : 'Sales'}` },
+        { label: dict.expensesHead, value: `${plotExps.length} ${language === 'mr' ? 'खर्च नोंदी' : 'Entries'}` },
+      ],
+      totalLabel: `${dict.netProfit} (${t('plot')} ${plot.plotNo})`,
+      totalValue: `${isProfit ? '+' : '-'}${formatCurrency(Math.abs(plot.netProfit))}`,
+      accentColor: isProfit ? colors.primaryGreen : colors.danger,
+      tableData: {
+        headers: [dict.date, dict.crop, dict.particulars, dict.amount],
+        rows: [
+          ...plotSls.map((s) => [s.date, s.cropName, `+ ${s.marketName}`, formatCurrency(s.totalAmount)]),
+          ...plotExps.map((e) => [e.date, e.crop || '-', `- ${e.title}`, formatCurrency(e.amount)]),
+        ],
+      },
+    });
+  };
+
   const formatCropDisplayName = (name: string): string => {
     const key = name.toLowerCase() as TranslationKey;
     const val = t(key);
@@ -428,13 +531,16 @@ export default function ReportsScreen() {
             <Text style={styles.yearFilterLabel}>{t('selectYear')}:</Text>
           </View>
           <View style={styles.yearPillsRow}>
-            {YEARS.map((y) => {
+            {availableYears.map((y) => {
               const isSelected = selectedYear === y;
               return (
                 <TouchableOpacity
                   key={y}
                   style={[styles.yearPill, isSelected && styles.yearPillActive]}
-                  onPress={() => setSelectedYear(y)}
+                  onPress={() => {
+                    setSelectedYear(y);
+                    setUserSelectedCustomYear(true);
+                  }}
                   activeOpacity={0.8}
                 >
                   <Text style={[styles.yearPillText, isSelected && styles.yearPillTextActive]}>
@@ -719,6 +825,65 @@ export default function ReportsScreen() {
             })
           )}
         </View>
+
+        {/* 3. PLOT-WISE REPORTS SECTION */}
+        {plotSummaries.length > 0 && (
+          <View style={styles.sectionContainer}>
+            <Text style={styles.sectionTitle}>{t('plotReports')}</Text>
+            {plotSummaries.map((plot) => (
+              <Card key={plot.plotKey} style={styles.reportCard}>
+                <View style={styles.cardMainRow}>
+                  <View style={[styles.iconCircle, { backgroundColor: colors.lightGreen }]}>
+                    <MapPin size={26} color={colors.primaryGreen} />
+                  </View>
+
+                  <View style={styles.reportDetails}>
+                    <View style={styles.cropTitleRow}>
+                      <Text style={styles.reportTitle}>
+                        {t('plot')} {plot.plotNo}
+                      </Text>
+                      <Text
+                        style={[
+                          styles.profitBadge,
+                          plot.netProfit >= 0 ? styles.profitGreen : styles.profitRed,
+                        ]}
+                      >
+                        {plot.netProfit >= 0 ? '+' : '-'}{formatCurrency(Math.abs(plot.netProfit))}
+                      </Text>
+                    </View>
+
+                    <Text style={styles.reportSubtitleText}>
+                      {plot.cropNames.join(', ')} · {t('plotReportSubtitle')}
+                    </Text>
+
+                    <View style={styles.cropStatsRow}>
+                      <Text style={styles.cropStatLabel}>
+                        {t('cropSales')}:{' '}
+                        <Text style={styles.boldText}>{formatCurrency(plot.totalSales)}</Text>
+                      </Text>
+                      <Text style={styles.dotSeparator}>•</Text>
+                      <Text style={styles.cropStatLabel}>
+                        {t('cropExpenses')}:{' '}
+                        <Text style={styles.boldText}>{formatCurrency(plot.totalExpenses)}</Text>
+                      </Text>
+                    </View>
+                  </View>
+                </View>
+
+                <View style={styles.cardActionsRow}>
+                  <TouchableOpacity
+                    style={[styles.actionBtn, styles.primaryActionBtn]}
+                    onPress={() => handleOpenPlotReport(plot)}
+                    activeOpacity={0.8}
+                  >
+                    <Eye size={16} color={colors.white} />
+                    <Text style={styles.primaryActionBtnText}>{t('preview')}</Text>
+                  </TouchableOpacity>
+                </View>
+              </Card>
+            ))}
+          </View>
+        )}
       </ScrollView>
 
       {/* DETAILED REPORT PREVIEW MODAL */}
@@ -1009,6 +1174,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    gap: spacing.sm,
     backgroundColor: colors.white,
     paddingHorizontal: spacing.md,
     paddingVertical: spacing.sm + 4,
@@ -1029,6 +1196,7 @@ const styles = StyleSheet.create({
   },
   yearPillsRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: spacing.xs + 2,
   },
   yearPill: {

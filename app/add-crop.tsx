@@ -22,7 +22,8 @@ import { DateField } from '../components/ui/DateField';
 import { PrimaryButton } from '../components/ui/PrimaryButton';
 import { SecondaryButton } from '../components/ui/SecondaryButton';
 import { colors, spacing, fontSize, fontWeight, borderRadius, shadows } from '../theme';
-import { addCrop } from '../data/cropsStore';
+import { addCrop, useCropsStore } from '../data/cropsStore';
+import { getUniquePlots } from '../utils/plotCalculations';
 import { useLanguage, TranslationKey } from '../locales/languageContext';
 import { getCropMeta } from '../utils/cropIcons';
 
@@ -101,8 +102,10 @@ function getTodayFormatted(): string {
 export default function AddCropScreen() {
   const router = useRouter();
   const { t } = useLanguage();
+  const { crops } = useCropsStore();
 
   const [cropName, setCropName] = useState('');
+  const [plotNo, setPlotNo] = useState('');
   const [cropType, setCropType] = useState('Kharif');
   const [sowingDate, setSowingDate] = useState(getTodayFormatted());
   const [area, setArea] = useState('');
@@ -123,6 +126,7 @@ export default function AddCropScreen() {
     return englishName.includes(query) || translatedName.includes(query);
   });
 
+  const existingPlots = getUniquePlots(crops);
   const selectedMeta = cropName ? getCropMeta(cropName) : null;
   const SelectedIcon = selectedMeta ? selectedMeta.icon : Sprout;
 
@@ -145,6 +149,7 @@ export default function AddCropScreen() {
     try {
       await addCrop({
         name: cropName.trim(),
+        plotNo: plotNo.trim() || undefined,
         sowingDate: sowingDate.trim() || getTodayFormatted(),
         area: `${area.trim()} ${areaUnit}`,
         areaUnit,
@@ -253,6 +258,37 @@ export default function AddCropScreen() {
             }}
             autoCapitalize="words"
           />
+
+          {/* Plot No. Input + Existing Plot Quick-Select */}
+          <Input
+            label={t('plotNo')}
+            placeholder={t('plotNumberPlaceholder')}
+            value={plotNo}
+            onChangeText={setPlotNo}
+            autoCapitalize="characters"
+          />
+          {existingPlots.length > 0 && (
+            <View style={styles.plotChipsWrapper}>
+              <Text style={styles.plotChipsLabel}>{t('existingPlots')}:</Text>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.plotChipsRow}>
+                {existingPlots.map((p) => {
+                  const isActive = plotNo.trim().toLowerCase() === p.plotNo.toLowerCase();
+                  return (
+                    <TouchableOpacity
+                      key={p.plotKey}
+                      style={[styles.plotChip, isActive && styles.plotChipActive]}
+                      onPress={() => setPlotNo(isActive ? '' : p.plotNo)}
+                      activeOpacity={0.8}
+                    >
+                      <Text style={[styles.plotChipText, isActive && styles.plotChipTextActive]}>
+                        {p.plotNo}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </ScrollView>
+            </View>
+          )}
 
           {/* Sowing Date with Interactive Calendar */}
           <DateField
@@ -615,6 +651,40 @@ const styles = StyleSheet.create({
   activeSeasonPillText: {
     color: colors.white,
     fontWeight: fontWeight.bold,
+  },
+  plotChipsWrapper: {
+    marginTop: -2,
+    marginBottom: spacing.xs,
+  },
+  plotChipsLabel: {
+    fontSize: 11,
+    color: colors.secondaryText,
+    marginBottom: 4,
+  },
+  plotChipsRow: {
+    flexDirection: 'row',
+    gap: spacing.xs,
+    paddingVertical: 2,
+  },
+  plotChip: {
+    paddingHorizontal: spacing.md,
+    paddingVertical: 5,
+    borderRadius: borderRadius.full,
+    backgroundColor: colors.white,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  plotChipActive: {
+    backgroundColor: colors.primaryGreen,
+    borderColor: colors.primaryGreen,
+  },
+  plotChipText: {
+    fontSize: fontSize.xs,
+    fontWeight: fontWeight.semibold,
+    color: colors.secondaryText,
+  },
+  plotChipTextActive: {
+    color: colors.white,
   },
   actionsRow: {
     flexDirection: 'row',

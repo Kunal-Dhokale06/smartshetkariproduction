@@ -9,6 +9,8 @@ export interface Crop {
   season?: string;
   expectedHarvestDate?: string;
   notes?: string;
+  plotId?: string | null;
+  plotNo?: string | null;
   status: CropStatus;
   iconName: string;
   isDeleted?: boolean;
@@ -23,12 +25,16 @@ export interface Expense {
   date: string;
   crop?: string;
   cropId?: string;
+  plotId?: string | null;
+  plotNo?: string | null;
 }
 
 export interface Sale {
   id: string;
   cropName: string;
   cropId?: string;
+  plotId?: string | null;
+  plotNo?: string | null;
   quantity: number;
   unit: string;
   pricePerUnit: number;
@@ -41,6 +47,9 @@ export interface DiaryNote {
   id: string;
   content: string;
   crop: 'Wheat' | 'Cotton' | 'Sugarcane' | 'Tomato' | 'Onion' | 'General' | string;
+  cropId?: string;
+  plotId?: string | null;
+  plotNo?: string | null;
   date: string;
   source: 'voice' | 'text';
   createdAt: number;

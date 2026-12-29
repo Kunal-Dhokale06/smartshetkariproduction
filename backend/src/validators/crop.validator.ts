@@ -39,6 +39,8 @@ export const createCropSchema = z.object({
     status: z.string().transform(normalizeStatus).default('GROWING'),
     iconName: z.string().default('sprout'),
     notes: z.string().optional().nullable(),
+    plotNo: z.string().max(60).optional().nullable(),
+    plotId: z.string().uuid().optional().nullable(),
   }),
 });
 
@@ -61,5 +63,7 @@ export const updateCropSchema = z.object({
     status: z.string().transform(normalizeStatus).optional(),
     iconName: z.string().optional(),
     notes: z.string().optional().nullable(),
+    plotNo: z.string().max(60).optional().nullable(),
+    plotId: z.string().uuid().optional().nullable(),
   }),
 });

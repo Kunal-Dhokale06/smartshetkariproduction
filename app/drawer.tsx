@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -36,6 +36,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { colors, spacing, fontSize, fontWeight, borderRadius } from '../theme';
 import { useLanguage } from '../locales/languageContext';
 import { useAuth } from '../data/authStore';
+import { UnderDevelopmentModal } from '../components/UnderDevelopmentModal';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 // Drawer width: 85% of screen on mobile, minimum 320px
@@ -48,6 +49,7 @@ export default function DrawerMenuScreen() {
   const activeRoute = params.from || pathname;
   const { language, setLanguage, t } = useLanguage();
   const { user, logout } = useAuth();
+  const [devModalVisible, setDevModalVisible] = useState(false);
 
   const slideAnim = useRef(new Animated.Value(-DRAWER_WIDTH)).current;
   const overlayOpacity = useRef(new Animated.Value(0)).current;
@@ -145,6 +147,10 @@ export default function DrawerMenuScreen() {
   ];
 
   const handleNavigate = (route: string) => {
+    if (route === '/(tabs)/ai-assistant') {
+      setDevModalVisible(true);
+      return;
+    }
     const isCurrentRoute =
       activeRoute === route ||
       (route === '/(tabs)' &&
@@ -325,6 +331,12 @@ export default function DrawerMenuScreen() {
           </ScrollView>
         </SafeAreaView>
       </Animated.View>
+
+      <UnderDevelopmentModal
+        visible={devModalVisible}
+        onClose={() => setDevModalVisible(false)}
+        title={t('aiAssistant') || 'AI Assistant'}
+      />
     </View>
   );
 }
