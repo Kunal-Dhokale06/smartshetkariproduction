@@ -21,7 +21,7 @@ import { colors, spacing, fontSize, fontWeight, borderRadius, shadows } from '..
 import { addExpense } from '../data/expensesStore';
 import { useCropsStore } from '../data/cropsStore';
 import { useLanguage, TranslationKey } from '../locales/languageContext';
-import { safeNavigate } from '../utils';
+import { safeNavigate, showNotice } from '../utils';
 import { UnderDevelopmentModal } from '../components/UnderDevelopmentModal';
 
 type Category = 'Fertilizer' | 'Seeds' | 'Pesticide' | 'Labor' | 'Irrigation' | 'Other';
@@ -84,7 +84,7 @@ export default function AddExpenseScreen() {
 
     setIsSaving(true);
     try {
-      await addExpense({
+      const saved = await addExpense({
         title: title.trim(),
         amount: parseFloat(amount.trim()),
         category,
@@ -95,6 +95,14 @@ export default function AddExpenseScreen() {
         date: date.trim() || getTodayString(),
       });
       handleClose();
+      if (saved.syncStatus === 'pending') {
+        showNotice(
+          'Saved Offline (Pending Sync)',
+          saved.syncError || 'Could not reach the database right now. Saved locally and will sync automatically.'
+        );
+      }
+    } catch (err: any) {
+      showNotice('Could Not Save Expense', err?.message || 'Failed to save expense to database.');
     } finally {
       setIsSaving(false);
     }

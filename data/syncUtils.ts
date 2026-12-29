@@ -1,4 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { AppState, Platform } from 'react-native';
+import { SyncStatus } from '../types';
+import { isRetryableApiError } from '../services/api';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -12,20 +15,34 @@ export function isLocalTempId(id?: string | null): boolean {
   return !isUuid(id);
 }
 
+/** Generates a stable idempotency key for safe client-side retries without duplicate rows. */
+export function generateClientRequestId(prefix: string): string {
+  const rand = Math.random().toString(36).slice(2, 10);
+  return `${prefix}_${Date.now()}_${rand}`;
+}
+
+export interface SyncableRecord {
+  id: string;
+  syncStatus?: SyncStatus;
+  syncError?: string;
+  clientRequestId?: string;
+}
+
 interface QueueState<T> {
   updates: Record<string, Partial<T>>;
   deletes: string[];
 }
 
 /**
- * Lightweight per-user offline mutation queue persisted in AsyncStorage.
- * Ensures failed PUT/DELETE operations retry automatically on the next sync
- * and prevents stale server fetches from overwriting unpushed local edits.
+ * Persistent per-user offline mutation queue with serialization mutex, idempotency
+ * deduplication, and automatic retry coordination.
  */
-export class PendingSyncQueue<T extends { id: string }> {
+export class PendingSyncQueue<T extends SyncableRecord> {
   private prefix: string;
   private userId: string | null = null;
   private state: QueueState<T> = { updates: {}, deletes: [] };
+  private flushLock: Promise<any> | null = null;
+  private inFlightCreateIds = new Set<string>();
 
   constructor(prefix: string) {
     this.prefix = prefix;
@@ -38,7 +55,7 @@ export class PendingSyncQueue<T extends { id: string }> {
   }
 
   private persist(): void {
-    const key = this.getStorageKey(this.userId);
+    const key = getStorageKeyOrFallback(this.getStorageKey(this.userId));
     AsyncStorage.setItem(key, JSON.stringify(this.state)).catch((err) =>
       console.warn(`[syncQueue:${this.prefix}] Failed to persist queue:`, err)
     );
@@ -102,28 +119,83 @@ export class PendingSyncQueue<T extends { id: string }> {
     }
   }
 
+  hasPendingMutations(): boolean {
+    return this.state.deletes.length > 0 || Object.keys(this.state.updates).length > 0;
+  }
+
+  markCreateInFlight(id: string): void {
+    this.inFlightCreateIds.add(id);
+  }
+
+  unmarkCreateInFlight(id: string): void {
+    this.inFlightCreateIds.delete(id);
+  }
+
   /**
-   * Uploads any local items still carrying temporary IDs and returns the updated array.
+   * Serializes pending temp-ID uploads and returns the updated array without duplicate POSTs.
    */
   async flushCreates(
     localItems: T[],
     createOnServer: (item: T) => Promise<T>
   ): Promise<T[]> {
-    const tempItems = localItems.filter((item) => isLocalTempId(item.id));
-    if (tempItems.length === 0) return localItems;
-
-    let updated = [...localItems];
-    for (const tempItem of tempItems) {
-      try {
-        const created = await createOnServer(tempItem);
-        if (created && created.id) {
-          updated = updated.map((it) => (it.id === tempItem.id ? created : it));
-        }
-      } catch {
-        // Keep temp item locally; it will retry on next sync
-      }
+    if (this.flushLock) {
+      await this.flushLock.catch(() => {});
     }
-    return updated;
+
+    const run = async () => {
+      const tempItems = localItems.filter(
+        (item) =>
+          isLocalTempId(item.id) &&
+          item.syncStatus !== 'failed' &&
+          !this.inFlightCreateIds.has(item.id)
+      );
+      if (tempItems.length === 0) return localItems;
+
+      let updated = [...localItems];
+      const processedRequestIds = new Set<string>();
+
+      for (const tempItem of tempItems) {
+        if (tempItem.clientRequestId && processedRequestIds.has(tempItem.clientRequestId)) {
+          continue;
+        }
+        if (tempItem.clientRequestId) {
+          processedRequestIds.add(tempItem.clientRequestId);
+        }
+
+        try {
+          const created = await createOnServer(tempItem);
+          if (created && created.id) {
+            updated = updated
+              .filter((it) => it.id !== created.id || it.id === tempItem.id)
+              .map((it) =>
+                it.id === tempItem.id
+                  ? { ...created, syncStatus: 'synced' as SyncStatus, syncError: undefined }
+                  : it
+              );
+          }
+        } catch (err: any) {
+          const retryable = isRetryableApiError(err);
+          updated = updated.map((it) =>
+            it.id === tempItem.id
+              ? {
+                  ...it,
+                  syncStatus: (retryable ? 'pending' : 'failed') as SyncStatus,
+                  syncError: err?.message || 'Sync failed',
+                }
+              : it
+          );
+        }
+      }
+      return updated;
+    };
+
+    const p = run();
+    this.flushLock = p;
+    try {
+      return await p;
+    } finally {
+      if (this.flushLock === p) this.flushLock = null;
+    }
   }
 
   /**
@@ -138,8 +210,10 @@ export class PendingSyncQueue<T extends { id: string }> {
       try {
         await deleteOnServer(id);
         this.clearDelete(id);
-      } catch {
-        // Retry next sync
+      } catch (err) {
+        if (!isRetryableApiError(err)) {
+          this.clearDelete(id);
+        }
       }
     }
 
@@ -150,27 +224,112 @@ export class PendingSyncQueue<T extends { id: string }> {
       try {
         await updateOnServer(id, patch);
         this.clearUpdate(id);
-      } catch {
-        // Retry next sync
+      } catch (err) {
+        if (!isRetryableApiError(err)) {
+          this.clearUpdate(id);
+        }
       }
     }
   }
 
   /**
    * Merges remote items with any remaining unsynced temp-ID creates, pending updates,
-   * and pending deletes so local edits are never lost on refresh.
+   * and pending deletes without duplicating records.
    */
   mergeWithRemote(remoteItems: T[], localItems: T[]): T[] {
     const deletedSet = new Set(this.state.deletes);
-    const unsyncedCreates = localItems.filter((item) => isLocalTempId(item.id));
+    const remoteIds = new Set(remoteItems.map((r) => r.id));
+    const seenClientIds = new Set<string>();
+
+    const unsyncedCreates = localItems.filter((item) => {
+      if (!isLocalTempId(item.id)) return false;
+      if (remoteIds.has(item.id)) return false;
+      if (item.clientRequestId) {
+        if (seenClientIds.has(item.clientRequestId)) return false;
+        seenClientIds.add(item.clientRequestId);
+      }
+      return true;
+    });
 
     const mergedRemote = remoteItems
       .filter((item) => !deletedSet.has(item.id))
       .map((item) => {
         const pendingPatch = this.state.updates[item.id];
-        return pendingPatch ? { ...item, ...pendingPatch } : item;
+        return pendingPatch
+          ? { ...item, ...pendingPatch, syncStatus: 'pending' as SyncStatus }
+          : { ...item, syncStatus: 'synced' as SyncStatus, syncError: undefined };
       });
 
     return [...unsyncedCreates, ...mergedRemote];
   }
+}
+
+function getStorageKeyOrFallback(k: string): string {
+  return k;
+}
+
+// ---------------------------------------------------------------------------
+// Global ordered background auto-sync coordinator
+// ---------------------------------------------------------------------------
+type SyncRunnerEntry = {
+  order: number;
+  sync: (force?: boolean) => Promise<void>;
+  hasPending: () => boolean;
+};
+
+const syncRunners = new Map<string, SyncRunnerEntry>();
+let autoSyncStarted = false;
+let isGlobalSyncing = false;
+
+export function registerAutoSyncRunner(
+  key: string,
+  order: number,
+  sync: (force?: boolean) => Promise<void>,
+  hasPending: () => boolean
+) {
+  syncRunners.set(key, { order, sync, hasPending });
+  startAutoSyncMonitor();
+}
+
+export async function flushAllPendingSync(force = true): Promise<void> {
+  if (isGlobalSyncing) return;
+  isGlobalSyncing = true;
+  try {
+    const ordered = Array.from(syncRunners.values()).sort((a, b) => a.order - b.order);
+    for (const runner of ordered) {
+      await runner.sync(force).catch(() => {});
+    }
+  } finally {
+    isGlobalSyncing = false;
+  }
+}
+
+function hasAnyPendingSync(): boolean {
+  for (const runner of syncRunners.values()) {
+    if (runner.hasPending()) return true;
+  }
+  return false;
+}
+
+export function startAutoSyncMonitor() {
+  if (autoSyncStarted) return;
+  autoSyncStarted = true;
+
+  if (Platform.OS === 'web' && typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('online', () => {
+      flushAllPendingSync(true).catch(() => {});
+    });
+  }
+
+  AppState.addEventListener('change', (nextState) => {
+    if (nextState === 'active' && hasAnyPendingSync()) {
+      flushAllPendingSync(true).catch(() => {});
+    }
+  });
+
+  setInterval(() => {
+    if (hasAnyPendingSync()) {
+      flushAllPendingSync(true).catch(() => {});
+    }
+  }, 45000);
 }

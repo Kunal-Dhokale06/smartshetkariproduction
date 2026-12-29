@@ -6,6 +6,8 @@ import { Badge } from '../../components/ui/Badge';
 import { Card } from '../../components/ui/Card';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { PlotFilterBar } from '../../components/ui/PlotFilterBar';
+import { PendingSyncBanner, PendingSyncBadge } from '../../components/PendingSyncBanner';
+import { isLocalTempId } from '../../data/syncUtils';
 import { colors, spacing, fontSize, fontWeight, borderRadius } from '../../theme';
 import { useCropsStore } from '../../data/cropsStore';
 import { useExpensesStore } from '../../data/expensesStore';
@@ -49,6 +51,8 @@ const CropItem = memo(
     const CropIcon = meta.icon;
     const cropDisplay = formatCropName(rawName);
     const isGrowing = (crop.status || '').toLowerCase() === 'growing';
+    const isPendingSync =
+      isLocalTempId(crop.id) || crop.syncStatus === 'pending' || crop.syncStatus === 'failed';
 
     return (
       <View style={styles.cropCard}>
@@ -60,10 +64,15 @@ const CropItem = memo(
           <View style={styles.cropInfo}>
             <View style={styles.cropHeaderRow}>
               <Text style={styles.cropName}>{cropDisplay}</Text>
-              <Badge
-                label={isGrowing ? growingLabel : harvestedLabel}
-                variant={isGrowing ? 'growing' : 'harvested'}
-              />
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                {isPendingSync && (
+                  <PendingSyncBadge status={crop.syncStatus === 'failed' ? 'failed' : 'pending'} />
+                )}
+                <Badge
+                  label={isGrowing ? growingLabel : harvestedLabel}
+                  variant={isGrowing ? 'growing' : 'harvested'}
+                />
+              </View>
             </View>
 
             <View style={styles.detailsRow}>
@@ -109,7 +118,7 @@ CropItem.displayName = 'CropItem';
 
 export default function CropsScreen() {
   const router = useRouter();
-  const { crops, deletedCrops, deleteCrop, refreshCrops } = useCropsStore();
+  const { crops, deletedCrops, pendingCount, deleteCrop, refreshCrops } = useCropsStore();
   const { expenses } = useExpensesStore();
   const { sales } = useSalesStore();
   const { t } = useLanguage();
@@ -262,6 +271,8 @@ export default function CropsScreen() {
         selectedPlotKey={selectedPlotKey}
         onSelectPlot={setSelectedPlotKey}
       />
+
+      <PendingSyncBanner pendingCount={pendingCount} />
 
       {/* Selected Plot Separate Financial Summary */}
       {selectedPlotSummary && (

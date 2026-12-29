@@ -1,9 +1,20 @@
 import { useState, useEffect, useMemo } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Expense } from '../types';
-import { api } from '../services/api';
-import { getDeletedCropNames, getDeletedCropIds, subscribeToCrops } from './cropsStore';
-import { PendingSyncQueue, isLocalTempId } from './syncUtils';
+import { api, isRetryableApiError } from '../services/api';
+import {
+  getDeletedCropNames,
+  getDeletedCropIds,
+  getAllCropsRaw,
+  subscribeToCrops,
+} from './cropsStore';
+import {
+  PendingSyncQueue,
+  isLocalTempId,
+  isUuid,
+  generateClientRequestId,
+  registerAutoSyncRunner,
+} from './syncUtils';
 
 const expenseSyncQueue = new PendingSyncQueue<Expense>('expenses');
 
@@ -94,8 +105,28 @@ export async function syncWithBackend(force = false): Promise<void> {
 
     if (currentUserId) {
       globalExpenses = await expenseSyncQueue.flushCreates(globalExpenses, async (temp) => {
-        const { id: _id, ...payload } = temp;
-        return api.createExpense(payload);
+        const {
+          id: _id,
+          syncStatus: _ss,
+          syncError: _se,
+          clientRequestId,
+          ...payload
+        } = temp;
+        let resolvedCropId = payload.cropId && isUuid(payload.cropId) ? payload.cropId : undefined;
+        if (!resolvedCropId && payload.crop) {
+          const match = getAllCropsRaw().find(
+            (c) =>
+              !c.isDeleted &&
+              isUuid(c.id) &&
+              c.name.trim().toLowerCase() === payload.crop!.trim().toLowerCase()
+          );
+          if (match) resolvedCropId = match.id;
+        }
+        const created = await api.createExpense(
+          { ...payload, cropId: resolvedCropId },
+          clientRequestId
+        );
+        return { ...created, syncStatus: 'synced' };
       });
       await expenseSyncQueue.flushMutations(
         (id, patch) => api.updateExpense(id, patch),
@@ -178,29 +209,84 @@ export function ingestSyncedExpense(serverExpense: Expense): void {
   notifyExpensesListeners();
 }
 
+export function hasPendingExpenses(): boolean {
+  return (
+    Boolean(currentUserId) &&
+    (globalExpenses.some(
+      (e) => isLocalTempId(e.id) || e.syncStatus === 'pending' || e.syncStatus === 'failed'
+    ) ||
+      expenseSyncQueue.hasPendingMutations())
+  );
+}
+
+registerAutoSyncRunner(
+  'expenses',
+  2,
+  async (force = true) => {
+    if (currentUserId) await syncWithBackend(force);
+  },
+  hasPendingExpenses
+);
+
 export async function addExpense(newExpense: Omit<Expense, 'id'>): Promise<Expense> {
   const tempId = `e_${Date.now()}`;
+  const clientRequestId = generateClientRequestId('exp');
   const localExpense: Expense = {
     ...newExpense,
     id: tempId,
+    clientRequestId,
+    syncStatus: 'pending',
+    syncError: currentUserId ? undefined : 'Sign in required to save to cloud database',
   };
 
-  // 1. Optimistic local update
+  // 1. Optimistic local insert while syncing
   globalExpenses = [localExpense, ...globalExpenses];
   persistExpenses();
   notifyExpensesListeners();
 
-  // 2. Sync to backend database
+  if (!currentUserId) {
+    return localExpense;
+  }
+
+  // 2. Sync to backend database (guarded against concurrent flushCreates)
+  expenseSyncQueue.markCreateInFlight(tempId);
   try {
-    const serverExpense = await api.createExpense(newExpense);
-    const synced = { ...serverExpense, id: serverExpense.id };
-    globalExpenses = globalExpenses.map((e) => (e.id === tempId ? synced : e));
+    const serverExpense = await api.createExpense(newExpense, clientRequestId);
+    const synced: Expense = {
+      ...serverExpense,
+      id: serverExpense.id,
+      syncStatus: 'synced',
+      syncError: undefined,
+    };
+    globalExpenses = globalExpenses
+      .filter((e) => e.id !== synced.id || e.id === tempId)
+      .map((e) => (e.id === tempId ? synced : e));
+    globalError = null;
     persistExpenses();
     notifyExpensesListeners();
     return synced;
   } catch (err: any) {
+    if (!isRetryableApiError(err)) {
+      globalExpenses = globalExpenses.filter((e) => e.id !== tempId);
+      globalError = err?.message || 'Failed to save expense';
+      persistExpenses();
+      notifyExpensesListeners();
+      throw err;
+    }
+
+    const pendingExpense: Expense = {
+      ...localExpense,
+      syncStatus: 'pending',
+      syncError: err?.message || 'Pending sync with database',
+    };
+    globalExpenses = globalExpenses.map((e) => (e.id === tempId ? pendingExpense : e));
+    globalError = pendingExpense.syncError || null;
+    persistExpenses();
+    notifyExpensesListeners();
     console.warn('Backend expense creation queued for retry:', err?.message || err);
-    return localExpense;
+    return pendingExpense;
+  } finally {
+    expenseSyncQueue.unmarkCreateInFlight(tempId);
   }
 }
 
@@ -265,9 +351,18 @@ export function useExpensesStore() {
     [activeExpenses]
   );
 
+  const pendingCount = useMemo(
+    () =>
+      activeExpenses.filter(
+        (e) => isLocalTempId(e.id) || e.syncStatus === 'pending' || e.syncStatus === 'failed'
+      ).length,
+    [activeExpenses]
+  );
+
   return {
     expenses: activeExpenses,
     totalExpense,
+    pendingCount,
     isLoading,
     error,
     addExpense,

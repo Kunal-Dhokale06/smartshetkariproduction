@@ -1,31 +1,91 @@
 import { env } from '../config/env.config';
-import { S3Client, PutObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3';
+import {
+  S3Client,
+  PutObjectCommand,
+  GetObjectCommand,
+  DeleteObjectCommand,
+} from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 
 /**
- * Simple wrapper around AWS S3 for generating signed URLs for direct browser uploads.
- * It does NOT perform any file handling on the server – the client uploads straight to S3.
+ * Persistent object storage wrapper backed by AWS S3 (when configured).
+ * Falls back cleanly via isConfigured() so BillController can store in Neon PostgreSQL when S3 env vars are absent.
  */
 export class S3Service {
-  private client: S3Client;
+  private client: S3Client | null;
   private bucket: string;
 
   constructor() {
-    this.bucket = env.AWS_S3_BUCKET;
-    this.client = new S3Client({
-      region: env.AWS_REGION,
-      credentials: {
-        accessKeyId: env.AWS_ACCESS_KEY_ID,
-        secretAccessKey: env.AWS_SECRET_ACCESS_KEY,
-      },
-    });
+    this.bucket = (env.AWS_S3_BUCKET || '').trim();
+    const hasCreds = Boolean(
+      this.bucket &&
+        (env.AWS_ACCESS_KEY_ID || '').trim() &&
+        (env.AWS_SECRET_ACCESS_KEY || '').trim()
+    );
+    this.client = hasCreds
+      ? new S3Client({
+          region: env.AWS_REGION || 'ap-south-1',
+          credentials: {
+            accessKeyId: env.AWS_ACCESS_KEY_ID,
+            secretAccessKey: env.AWS_SECRET_ACCESS_KEY,
+          },
+        })
+      : null;
   }
 
-  /**
-   * Generate a signed PUT URL that the client can use to upload a file.
-   * The caller should provide the desired object key (e.g., "posts/<uuid>.jpg") and MIME type.
-   */
+  isConfigured(): boolean {
+    return Boolean(this.client && this.bucket);
+  }
+
+  async uploadBuffer(key: string, buffer: Buffer, contentType: string): Promise<string> {
+    if (!this.client || !this.bucket) {
+      throw new Error('AWS S3 is not configured');
+    }
+    await this.client.send(
+      new PutObjectCommand({
+        Bucket: this.bucket,
+        Key: key,
+        Body: buffer,
+        ContentType: contentType,
+      })
+    );
+    return `s3://${key}`;
+  }
+
+  async getObjectBuffer(key: string): Promise<{ buffer: Buffer; contentType?: string }> {
+    if (!this.client || !this.bucket) {
+      throw new Error('AWS S3 is not configured');
+    }
+    const resp = await this.client.send(
+      new GetObjectCommand({
+        Bucket: this.bucket,
+        Key: key,
+      })
+    );
+    const bytes = await resp.Body?.transformToByteArray();
+    if (!bytes) {
+      throw new Error('Empty S3 object');
+    }
+    return {
+      buffer: Buffer.from(bytes),
+      contentType: resp.ContentType,
+    };
+  }
+
+  async deleteObject(key: string): Promise<void> {
+    if (!this.client || !this.bucket) return;
+    await this.client.send(
+      new DeleteObjectCommand({
+        Bucket: this.bucket,
+        Key: key,
+      })
+    );
+  }
+
   async generateUploadUrl(key: string, contentType: string, expiresInSec = 300): Promise<string> {
+    if (!this.client || !this.bucket) {
+      throw new Error('AWS S3 is not configured');
+    }
     const command = new PutObjectCommand({
       Bucket: this.bucket,
       Key: key,
@@ -34,10 +94,10 @@ export class S3Service {
     return getSignedUrl(this.client, command, { expiresIn: expiresInSec });
   }
 
-  /**
-   * Generate a signed GET URL for serving media (optional convenience).
-   */
   async generateDownloadUrl(key: string, expiresInSec = 600): Promise<string> {
+    if (!this.client || !this.bucket) {
+      throw new Error('AWS S3 is not configured');
+    }
     const command = new GetObjectCommand({ Bucket: this.bucket, Key: key });
     return getSignedUrl(this.client, command, { expiresIn: expiresInSec });
   }

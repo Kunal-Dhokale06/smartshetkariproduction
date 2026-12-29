@@ -48,6 +48,35 @@ export function getApiBaseUrl(): string {
   return PRODUCTION_API_URL;
 }
 
+export class ApiRequestError extends Error {
+  statusCode: number;
+  retryable: boolean;
+  retryAfterMs?: number;
+
+  constructor(message: string, statusCode = 0, retryable = true, retryAfterMs?: number) {
+    super(message);
+    this.name = 'ApiRequestError';
+    this.statusCode = statusCode;
+    this.retryable = retryable;
+    this.retryAfterMs = retryAfterMs;
+  }
+}
+
+export function isRetryableApiError(err: unknown): boolean {
+  if (err instanceof ApiRequestError) return err.retryable;
+  const msg = String((err as any)?.message || '').toLowerCase();
+  if (msg.includes('validation') || msg.includes('required') || msg.includes('invalid') || msg.includes('must be')) {
+    return false;
+  }
+  return true;
+}
+
+const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function isRetryableStatus(status: number, isIdempotentWrite = false): boolean {
+  return status === 408 || status === 429 || (isIdempotentWrite && status === 409) || status >= 500;
+}
+
 class ApiService {
   private token: string | null = null;
   private inFlightRequests = new Map<string, Promise<any>>();
@@ -124,11 +153,12 @@ class ApiService {
 
   private async request<T = any>(
     endpoint: string,
-    options: RequestInit = {},
+    options: RequestInit & { clientRequestId?: string } = {},
     ttlMs = 0
-  ): Promise<{ success: boolean; data?: T; message?: string; error?: any }> {
+  ): Promise<{ success: boolean; data?: T; message?: string; error?: any; statusCode?: number; retryable?: boolean }> {
     const method = (options.method || 'GET').toUpperCase();
     const isGet = method === 'GET';
+    const isIdempotentWrite = method === 'POST' && Boolean(options.clientRequestId);
     const cacheKey = `${method}:${endpoint}`;
 
     // 1. Return from memory cache if valid
@@ -144,7 +174,12 @@ class ApiService {
       return this.inFlightRequests.get(cacheKey)!;
     }
 
-    const executeRequest = async (overrideBaseUrl?: string): Promise<{ success: boolean; data?: T; message?: string; error?: any }> => {
+    const MAX_ATTEMPTS = isGet ? 3 : isIdempotentWrite ? 2 : 1;
+
+    const executeRequest = async (
+      overrideBaseUrl?: string,
+      attempt = 1
+    ): Promise<{ success: boolean; data?: T; message?: string; error?: any; statusCode?: number; retryable?: boolean }> => {
       const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
       // 45s timeout allows Render free-tier cold start (~30-42s) to finish before aborting
       const timeoutId = controller ? setTimeout(() => controller.abort(), 45000) : null;
@@ -161,28 +196,65 @@ class ApiService {
         if (token) {
           headers['Authorization'] = `Bearer ${token}`;
         }
+        if (options.clientRequestId) {
+          headers['X-Client-Request-Id'] = options.clientRequestId;
+        }
 
+        const { clientRequestId: _ignoredId, ...fetchOptions } = options;
         const response = await fetch(`${baseUrl}${endpoint}`, {
-          ...options,
+          ...fetchOptions,
           headers,
           signal: controller?.signal,
         });
 
         if (timeoutId) clearTimeout(timeoutId);
 
+        const retryAfterHeader = response.headers.get('retry-after');
+        const retryAfterSec = retryAfterHeader ? parseInt(retryAfterHeader, 10) : NaN;
+        const retryAfterMs = !isNaN(retryAfterSec) && retryAfterSec > 0 ? retryAfterSec * 1000 : undefined;
+
         const contentType = response.headers.get('content-type') || '';
-        if (!contentType.includes('application/json')) {
-          throw new Error('Backend server returned non-JSON response.');
+        let json: any = null;
+        if (contentType.includes('application/json')) {
+          json = await response.json();
+        } else {
+          const textBody = await response.text().catch(() => '');
+          json = {
+            success: false,
+            message:
+              response.status === 502 || response.status === 503
+                ? 'Server is waking up. Please wait a moment.'
+                : textBody?.slice(0, 120) || `Unexpected server response (${response.status}).`,
+          };
         }
 
-        const json = await response.json();
+        if (!response.ok || json?.success === false) {
+          const retryable = isRetryableStatus(response.status, isIdempotentWrite);
+          const canRetry = retryable && attempt < MAX_ATTEMPTS && (!retryAfterMs || retryAfterMs <= 4000);
+          if (canRetry) {
+            const backoffMs = Math.min(4000, retryAfterMs ?? 700 * attempt + Math.floor(Math.random() * 350));
+            await delay(backoffMs);
+            return executeRequest(overrideBaseUrl, attempt + 1);
+          }
+
+          return {
+            success: false,
+            message:
+              response.status === 429
+                ? 'Server is busy (rate limit). Saved locally and will retry automatically.'
+                : json?.message || `Request failed (${response.status})`,
+            error: json?.error,
+            statusCode: response.status,
+            retryable,
+          };
+        }
 
         // Cache successful response if TTL provided
         if (isGet && ttlMs > 0 && json.success) {
           this.memoryCache.set(cacheKey, { data: json, expiry: Date.now() + ttlMs });
         }
 
-        return json;
+        return { ...json, statusCode: response.status, retryable: false };
       } catch (error: any) {
         if (timeoutId) clearTimeout(timeoutId);
         const isAbort = error?.name === 'AbortError';
@@ -196,13 +268,20 @@ class ApiService {
           baseUrl !== PRODUCTION_API_URL
         ) {
           devFallbackToRender = true;
-          return executeRequest(PRODUCTION_API_URL);
+          return executeRequest(PRODUCTION_API_URL, 1);
+        }
+
+        if (attempt < MAX_ATTEMPTS) {
+          await delay(800 * attempt + Math.floor(Math.random() * 300));
+          return executeRequest(overrideBaseUrl, attempt + 1);
         }
 
         return {
           success: false,
-          message: isAbort ? 'Request timed out' : error?.message || 'Network request failed',
+          message: isAbort ? 'Server timed out (cold start or slow connection)' : error?.message || 'Network request failed',
           error,
+          statusCode: 0,
+          retryable: true,
         };
       } finally {
         if (isGet && !overrideBaseUrl) {
@@ -249,15 +328,20 @@ class ApiService {
     return [];
   }
 
-  async createCrop(crop: Omit<Crop, 'id'>): Promise<Crop> {
+  async createCrop(crop: Omit<Crop, 'id'>, clientRequestId?: string): Promise<Crop> {
     const res = await this.request<Crop>('/crops', {
       method: 'POST',
       body: JSON.stringify(crop),
+      clientRequestId,
     });
     if (res.success && res.data) {
       return res.data;
     }
-    throw new Error(res.message || 'Failed to create crop on backend');
+    throw new ApiRequestError(
+      res.message || 'Failed to create crop on backend',
+      res.statusCode ?? 0,
+      res.retryable ?? true
+    );
   }
 
   async updateCrop(id: string, updates: Partial<Crop>): Promise<Crop> {
@@ -326,15 +410,20 @@ class ApiService {
     throw new Error(res.message || 'Failed to fetch expenses from backend');
   }
 
-  async createExpense(expense: Omit<any, 'id'>): Promise<any> {
+  async createExpense(expense: Omit<any, 'id'>, clientRequestId?: string): Promise<any> {
     const res = await this.request('/expenses', {
       method: 'POST',
       body: JSON.stringify(expense),
+      clientRequestId,
     });
     if (res.success && res.data) {
       return res.data;
     }
-    throw new Error(res.message || 'Failed to create expense on backend');
+    throw new ApiRequestError(
+      res.message || 'Failed to create expense on backend',
+      res.statusCode ?? 0,
+      res.retryable ?? true
+    );
   }
 
   async updateExpense(id: string, updates: Partial<any>): Promise<any> {
@@ -385,15 +474,20 @@ class ApiService {
     throw new Error(res.message || 'Failed to fetch sales from backend');
   }
 
-  async createSale(sale: Omit<any, 'id'>): Promise<any> {
+  async createSale(sale: Omit<any, 'id'>, clientRequestId?: string): Promise<any> {
     const res = await this.request('/sales', {
       method: 'POST',
       body: JSON.stringify(sale),
+      clientRequestId,
     });
     if (res.success && res.data) {
       return res.data;
     }
-    throw new Error(res.message || 'Failed to create sale on backend');
+    throw new ApiRequestError(
+      res.message || 'Failed to create sale on backend',
+      res.statusCode ?? 0,
+      res.retryable ?? true
+    );
   }
 
   async updateSale(id: string, updates: Partial<any>): Promise<any> {
@@ -630,7 +724,11 @@ class ApiService {
     if (res.success && res.data) {
       return res.data;
     }
-    throw new Error(res.message || 'Failed to save bill and record expense');
+    throw new ApiRequestError(
+      res.message || 'Failed to save bill and record expense',
+      res.statusCode ?? 0,
+      res.retryable ?? true
+    );
   }
 
   async getBills(): Promise<any[]> {

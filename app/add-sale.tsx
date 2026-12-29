@@ -21,7 +21,7 @@ import { SecondaryButton } from '../components/ui/SecondaryButton';
 import { colors, spacing, fontSize, fontWeight, borderRadius, shadows } from '../theme';
 import { addSale } from '../data/salesStore';
 import { useCropsStore } from '../data/cropsStore';
-import { formatCurrency, safeNavigate } from '../utils';
+import { formatCurrency, safeNavigate, showNotice } from '../utils';
 import { useLanguage } from '../locales/languageContext';
 
 function getTodayString(): string {
@@ -102,7 +102,7 @@ export default function AddSaleScreen() {
 
     setIsSaving(true);
     try {
-      await addSale({
+      const saved = await addSale({
         cropName:     cropName.trim(),
         cropId:       validCropId,
         plotId:       matchedCrop?.plotId || undefined,
@@ -115,6 +115,14 @@ export default function AddSaleScreen() {
         date:         date.trim() || getTodayString(),
       });
       handleClose();
+      if (saved.syncStatus === 'pending') {
+        showNotice(
+          'Saved Offline (Pending Sync)',
+          saved.syncError || 'Could not reach the database right now. Saved locally and will sync automatically.'
+        );
+      }
+    } catch (err: any) {
+      showNotice('Could Not Save Sale', err?.message || 'Failed to save sale to database.');
     } finally {
       setIsSaving(false);
     }

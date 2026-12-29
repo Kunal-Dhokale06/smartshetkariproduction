@@ -13,7 +13,7 @@ const envSchema = z.object({
   JWT_SECRET: z.string().default('default_dev_secret_key_change_in_production'),
   JWT_EXPIRES_IN: z.string().default('7d'),
   RATE_LIMIT_WINDOW_MS: z.string().default('900000').transform((val) => parseInt(val, 10)),
-  RATE_LIMIT_MAX_REQUESTS: z.string().default('100').transform((val) => parseInt(val, 10)),
+  RATE_LIMIT_MAX_REQUESTS: z.string().default('600').transform((val) => parseInt(val, 10)),
   GEMINI_API_KEY: z.string().optional().default(''),
   AWS_S3_BUCKET: z.string().optional().default(''),
   AWS_REGION: z.string().optional().default('ap-south-1'),

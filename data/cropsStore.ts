@@ -1,8 +1,13 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Crop } from '../types';
-import { api } from '../services/api';
-import { PendingSyncQueue, isLocalTempId } from './syncUtils';
+import { api, isRetryableApiError } from '../services/api';
+import {
+  PendingSyncQueue,
+  isLocalTempId,
+  generateClientRequestId,
+  registerAutoSyncRunner,
+} from './syncUtils';
 
 const cropSyncQueue = new PendingSyncQueue<Crop>('crops');
 
@@ -106,9 +111,17 @@ export async function syncWithBackend(force = false): Promise<void> {
     // Push any offline/unsynced local crops & queued mutations before pulling remote state
     if (currentUserId) {
       globalCrops = await cropSyncQueue.flushCreates(globalCrops, async (temp) => {
-        const { id: _id, isDeleted: _del, deletedAt: _delAt, ...payload } = temp;
-        const created = await api.createCrop(payload);
-        return { ...created, isDeleted: false };
+        const {
+          id: _id,
+          isDeleted: _del,
+          deletedAt: _delAt,
+          syncStatus: _ss,
+          syncError: _se,
+          clientRequestId,
+          ...payload
+        } = temp;
+        const created = await api.createCrop(payload, clientRequestId);
+        return { ...created, isDeleted: false, syncStatus: 'synced' };
       });
       await cropSyncQueue.flushMutations(
         (id, patch) => api.updateCrop(id, patch),
@@ -250,30 +263,86 @@ export function getDeletedCropIds(): Set<string> {
   return ids;
 }
 
+export function hasPendingCrops(): boolean {
+  return (
+    Boolean(currentUserId) &&
+    (globalCrops.some(
+      (c) => isLocalTempId(c.id) || c.syncStatus === 'pending' || c.syncStatus === 'failed'
+    ) ||
+      cropSyncQueue.hasPendingMutations())
+  );
+}
+
+registerAutoSyncRunner(
+  'crops',
+  1,
+  async (force = true) => {
+    if (currentUserId) await syncWithBackend(force);
+  },
+  hasPendingCrops
+);
+
 export async function addCrop(newCrop: Omit<Crop, 'id'>): Promise<Crop> {
   const tempId = `c_${Date.now()}`;
+  const clientRequestId = generateClientRequestId('crop');
   const localCrop: Crop = {
     ...newCrop,
     id: tempId,
     isDeleted: false,
+    clientRequestId,
+    syncStatus: 'pending',
+    syncError: currentUserId ? undefined : 'Sign in required to save to cloud database',
   };
 
-  // 1. Optimistic local update
+  // 1. Optimistic local insert while syncing
   globalCrops = [localCrop, ...globalCrops];
   persistCrops();
   notifyCropsListeners();
 
-  // 2. Sync to backend database
+  if (!currentUserId) {
+    return localCrop;
+  }
+
+  // 2. Sync to Neon PostgreSQL via backend API (guarded against concurrent flushCreates)
+  cropSyncQueue.markCreateInFlight(tempId);
   try {
-    const serverCrop = await api.createCrop(newCrop);
-    const synced = { ...serverCrop, isDeleted: false };
-    globalCrops = globalCrops.map((c) => (c.id === tempId ? synced : c));
+    const serverCrop = await api.createCrop(newCrop, clientRequestId);
+    const synced: Crop = {
+      ...serverCrop,
+      isDeleted: false,
+      syncStatus: 'synced',
+      syncError: undefined,
+    };
+    globalCrops = globalCrops
+      .filter((c) => c.id !== synced.id || c.id === tempId)
+      .map((c) => (c.id === tempId ? synced : c));
+    globalError = null;
     persistCrops();
     notifyCropsListeners();
     return synced;
   } catch (err: any) {
+    if (!isRetryableApiError(err)) {
+      // Non-retryable rejection (e.g. validation or auth error): roll back so user never sees false save
+      globalCrops = globalCrops.filter((c) => c.id !== tempId);
+      globalError = err?.message || 'Failed to save crop';
+      persistCrops();
+      notifyCropsListeners();
+      throw err;
+    }
+
+    const pendingCrop: Crop = {
+      ...localCrop,
+      syncStatus: 'pending',
+      syncError: err?.message || 'Pending sync with database',
+    };
+    globalCrops = globalCrops.map((c) => (c.id === tempId ? pendingCrop : c));
+    globalError = pendingCrop.syncError || null;
+    persistCrops();
+    notifyCropsListeners();
     console.warn('Backend crop creation queued for retry:', err?.message || err);
-    return localCrop;
+    return pendingCrop;
+  } finally {
+    cropSyncQueue.unmarkCreateInFlight(tempId);
   }
 }
 
@@ -459,9 +528,20 @@ export function useCropsStore() {
     };
   }, []);
 
+  const pendingCount = useMemo(
+    () =>
+      globalCrops.filter(
+        (c) =>
+          !c.isDeleted &&
+          (isLocalTempId(c.id) || c.syncStatus === 'pending' || c.syncStatus === 'failed')
+      ).length,
+    [crops]
+  );
+
   return {
     crops,
     deletedCrops,
+    pendingCount,
     isLoading,
     error,
     addCrop,

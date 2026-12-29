@@ -1,23 +1,47 @@
 import { Response } from 'express';
+import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { prisma } from '../services/prisma.service';
+import { s3Service } from '../services/s3.service';
+import { env } from '../config/env.config';
+import { verifyToken } from '../utils/jwt.util';
 import { AppResponse } from '../utils/apiResponse';
 import { AuthRequest } from '../types/auth.types';
 import { analyzeBillWithGemini } from '../services/gemini-ocr.service';
 
-const UPLOADS_DIR = path.join(process.cwd(), 'uploads');
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-function ensureUploadsDir() {
-  if (!fs.existsSync(UPLOADS_DIR)) {
-    fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+function getServerBaseUrl(req: any): string {
+  const rawProto = req.headers['x-forwarded-proto'] || req.protocol || 'http';
+  const protocol = (String(rawProto).split(',')[0] || '').trim() || 'http';
+  const rawHost = req.headers['x-forwarded-host'] || req.get('host') || 'localhost:5000';
+  const host = (String(rawHost).split(',')[0] || '').trim() || 'localhost:5000';
+  return `${protocol}://${host}`;
+}
+
+function signBillImageToken(billId: string): string {
+  return crypto.createHmac('sha256', env.JWT_SECRET).update(`bill-image:${billId}`).digest('hex');
+}
+
+function verifyBillImageToken(billId: string, sig?: string): boolean {
+  if (!sig || typeof sig !== 'string') return false;
+  const expected = signBillImageToken(billId);
+  if (sig.length !== expected.length) return false;
+  try {
+    return crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected));
+  } catch {
+    return false;
   }
 }
 
-function getServerBaseUrl(req: any): string {
-  const protocol = req.headers['x-forwarded-proto'] || req.protocol || 'http';
-  const host = req.headers['x-forwarded-host'] || req.get('host') || 'localhost:5000';
-  return `${protocol}://${host}`;
+function buildPersistentBillImageUrl(req: any, billId: string, storedUrl?: string | null): string | null {
+  if (!storedUrl) return null;
+  if (storedUrl.startsWith('http://') || storedUrl.startsWith('https://')) {
+    return storedUrl;
+  }
+  const sig = signBillImageToken(billId);
+  return `${getServerBaseUrl(req)}/api/v1/bills/${billId}/image?sig=${sig}`;
 }
 
 export class BillController {
@@ -109,20 +133,28 @@ export class BillController {
       const parsedDate = new Date(billDate);
       const validDate = isNaN(parsedDate.getTime()) ? new Date() : parsedDate;
 
-      // ── Save image to uploads/ folder ──────────────────────────────────
-      let imageUrl: string | null = null;
+      // ── Persist image to S3 (preferred) or Neon PostgreSQL Bytea (never Render ephemeral disk) ──
+      let s3KeyUrl: string | null = null;
+      let dbImageBuffer: Buffer | null = null;
+      let dbMimeType: string | null = null;
+
       if (imageBase64 && typeof imageBase64 === 'string' && imageBase64.length > 100) {
-        ensureUploadsDir();
-        const ext = mimeType === 'image/png' ? 'png' : 'jpg';
-        const filename = `bill_${userId}_${Date.now()}.${ext}`;
-        const filePath = path.join(UPLOADS_DIR, filename);
-        const buffer = Buffer.from(imageBase64, 'base64');
-        fs.writeFileSync(filePath, buffer);
-        imageUrl = `/uploads/${filename}`;
+        const cleanBase64 = imageBase64.includes(',') ? imageBase64.split(',').pop()! : imageBase64;
+        const safeMime = mimeType === 'image/png' ? 'image/png' : 'image/jpeg';
+        const ext = safeMime === 'image/png' ? 'png' : 'jpg';
+        const buffer = Buffer.from(cleanBase64, 'base64');
+
+        if (s3Service.isConfigured()) {
+          const objectKey = `bills/${userId}/bill_${Date.now()}.${ext}`;
+          s3KeyUrl = await s3Service.uploadBuffer(objectKey, buffer, safeMime);
+        } else {
+          dbImageBuffer = buffer;
+          dbMimeType = safeMime;
+        }
       }
 
       // ── Create Bill record ─────────────────────────────────────────────
-      const bill = await prisma.bill.create({
+      const createdBill = await prisma.bill.create({
         data: {
           userId,
           vendorName: (vendorName as string).trim(),
@@ -131,11 +163,26 @@ export class BillController {
           invoiceNumber: invoiceNumber || null,
           totalAmount: parsedTotal,
           billDate: validDate,
-          imageUrl,
+          imageUrl: s3KeyUrl,
+          imageData: dbImageBuffer,
+          imageMimeType: dbMimeType,
           rawOcrText: rawOcrText || null,
           status: 'VERIFIED',
         },
       });
+
+      const persistentImageUrl =
+        s3KeyUrl || dbImageBuffer
+          ? buildPersistentBillImageUrl(req, createdBill.id, s3KeyUrl || `/api/v1/bills/${createdBill.id}/image`)
+          : null;
+
+      const bill =
+        !s3KeyUrl && dbImageBuffer
+          ? await prisma.bill.update({
+              where: { id: createdBill.id },
+              data: { imageUrl: `/api/v1/bills/${createdBill.id}/image` },
+            })
+          : createdBill;
 
       // ── Resolve crop link for expense ─────────────────────────────────
       let linkedCropId = expenseCropId || null;
@@ -165,7 +212,7 @@ export class BillController {
           paymentMode: (expensePaymentMode as any) || 'CASH',
           date: validDate,
           vendorName: (vendorName as string).trim(),
-          receiptUrl: imageUrl,
+          receiptUrl: bill.imageUrl,
           notes: expenseNotes || null,
         },
       });
@@ -177,9 +224,7 @@ export class BillController {
           invoiceNumber: bill.invoiceNumber,
           totalAmount: Number(bill.totalAmount),
           billDate: bill.billDate.toISOString(),
-          imageUrl: imageUrl
-            ? `${getServerBaseUrl(req)}${imageUrl}`
-            : null,
+          imageUrl: persistentImageUrl,
           status: bill.status,
           createdAt: bill.createdAt,
         },
@@ -191,7 +236,7 @@ export class BillController {
           crop: expense.cropName,
           date: expense.date.toISOString().split('T')[0],
           vendorName: expense.vendorName,
-          receiptUrl: expense.receiptUrl ? `${getServerBaseUrl(req)}${expense.receiptUrl}` : null,
+          receiptUrl: persistentImageUrl,
           createdAt: expense.createdAt,
         },
       }, 'Bill and expense saved successfully');
@@ -218,8 +263,6 @@ export class BillController {
         },
       });
 
-      const serverBase = getServerBaseUrl(req);
-
       const formatted = bills.map((b) => ({
         id: b.id,
         vendorName: b.vendorName,
@@ -227,7 +270,9 @@ export class BillController {
         invoiceNumber: b.invoiceNumber,
         totalAmount: Number(b.totalAmount),
         billDate: b.billDate.toISOString(),
-        imageUrl: b.imageUrl ? `${serverBase}${b.imageUrl}` : null,
+        imageUrl: b.imageUrl || (b as any).imageData
+          ? buildPersistentBillImageUrl(req, b.id, b.imageUrl || `/api/v1/bills/${b.id}/image`)
+          : null,
         status: b.status,
         expenses: b.expenses.map((e) => ({
           ...e,
@@ -243,8 +288,73 @@ export class BillController {
   }
 
   /**
+   * GET /api/v1/bills/:id/image
+   * Serve persistent bill image from S3 or Neon PostgreSQL Bytea.
+   */
+  static async getImage(req: AuthRequest, res: Response): Promise<any> {
+    try {
+      const { id } = req.params;
+      const sig = typeof req.query.sig === 'string' ? req.query.sig : undefined;
+
+      if (!id || !UUID_REGEX.test(id)) {
+        return AppResponse.error(req, res, 'Bill not found', 404);
+      }
+
+      let authorizedUserId: string | null = null;
+      const authHeader = req.headers.authorization;
+      if (authHeader && authHeader.startsWith('Bearer ')) {
+        const decoded = verifyToken(authHeader.split(' ')[1] || '');
+        if (decoded?.userId) authorizedUserId = decoded.userId;
+      }
+
+      const hasValidSig = verifyBillImageToken(id, sig);
+      if (!hasValidSig && !authorizedUserId) {
+        return AppResponse.error(req, res, 'Authentication required', 401);
+      }
+
+      const bill = await prisma.bill.findUnique({
+        where: { id },
+        select: { id: true, userId: true, imageUrl: true, imageData: true, imageMimeType: true },
+      });
+
+      if (!bill) {
+        return AppResponse.error(req, res, 'Bill not found', 404);
+      }
+      if (!hasValidSig && bill.userId !== authorizedUserId) {
+        return AppResponse.error(req, res, 'Unauthorized', 403);
+      }
+
+      if (bill.imageUrl?.startsWith('s3://') && s3Service.isConfigured()) {
+        const key = bill.imageUrl.slice('s3://'.length);
+        const obj = await s3Service.getObjectBuffer(key);
+        res.setHeader('Content-Type', obj.contentType || bill.imageMimeType || 'image/jpeg');
+        res.setHeader('Cache-Control', 'private, max-age=86400');
+        return res.send(obj.buffer);
+      }
+
+      if (bill.imageData) {
+        res.setHeader('Content-Type', bill.imageMimeType || 'image/jpeg');
+        res.setHeader('Cache-Control', 'private, max-age=86400');
+        return res.send(Buffer.from(bill.imageData));
+      }
+
+      // Backward compatibility for any legacy local /uploads/ path if present
+      if (bill.imageUrl?.startsWith('/uploads/')) {
+        const localPath = path.join(process.cwd(), bill.imageUrl);
+        if (fs.existsSync(localPath)) {
+          return res.sendFile(localPath);
+        }
+      }
+
+      return AppResponse.error(req, res, 'Bill image not available', 404);
+    } catch (error: any) {
+      return AppResponse.error(req, res, 'Failed to load bill image', 500, error?.message);
+    }
+  }
+
+  /**
    * DELETE /api/v1/bills/:id
-   * Delete a bill (also removes associated image file)
+   * Delete a bill (also removes associated persistent S3 object if stored in S3)
    */
   static async remove(req: AuthRequest, res: Response): Promise<any> {
     try {
@@ -256,8 +366,9 @@ export class BillController {
         return AppResponse.error(req, res, 'Bill not found or unauthorized', 404);
       }
 
-      // Remove image file if it exists
-      if (existing.imageUrl) {
+      if (existing.imageUrl?.startsWith('s3://') && s3Service.isConfigured()) {
+        await s3Service.deleteObject(existing.imageUrl.slice('s3://'.length)).catch(() => {});
+      } else if (existing.imageUrl?.startsWith('/uploads/')) {
         const localPath = path.join(process.cwd(), existing.imageUrl);
         try { if (fs.existsSync(localPath)) fs.unlinkSync(localPath); } catch { /* ignore */ }
       }

@@ -1,4 +1,5 @@
 export type CropStatus = 'Growing' | 'Harvested';
+export type SyncStatus = 'synced' | 'pending' | 'failed';
 
 export interface Crop {
   id: string;
@@ -15,6 +16,9 @@ export interface Crop {
   iconName: string;
   isDeleted?: boolean;
   deletedAt?: string;
+  syncStatus?: SyncStatus;
+  syncError?: string;
+  clientRequestId?: string;
 }
 
 export interface Expense {
@@ -27,6 +31,9 @@ export interface Expense {
   cropId?: string;
   plotId?: string | null;
   plotNo?: string | null;
+  syncStatus?: SyncStatus;
+  syncError?: string;
+  clientRequestId?: string;
 }
 
 export interface Sale {
@@ -41,6 +48,9 @@ export interface Sale {
   marketName: string;
   totalAmount: number;
   date: string;
+  syncStatus?: SyncStatus;
+  syncError?: string;
+  clientRequestId?: string;
 }
 
 export interface DiaryNote {
@@ -53,6 +63,9 @@ export interface DiaryNote {
   date: string;
   source: 'voice' | 'text';
   createdAt: number;
+  syncStatus?: SyncStatus;
+  syncError?: string;
+  clientRequestId?: string;
 }
 
 export interface WeatherInfo {

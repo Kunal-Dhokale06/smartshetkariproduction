@@ -59,3 +59,12 @@ export function safeNavigate(action: () => void, throttleMs = 500) {
   lastNavTime = now;
   action();
 }
+
+/** Cross-platform alert notice (uses window.alert fallback on React Native Web). */
+export function showNotice(title: string, message: string) {
+  if (Platform.OS === 'web' && typeof window !== 'undefined' && typeof window.alert === 'function') {
+    window.alert(`${title}\n\n${message}`);
+  } else {
+    Alert.alert(title, message);
+  }
+}

@@ -26,6 +26,7 @@ import { addCrop, useCropsStore } from '../data/cropsStore';
 import { getUniquePlots } from '../utils/plotCalculations';
 import { useLanguage, TranslationKey } from '../locales/languageContext';
 import { getCropMeta } from '../utils/cropIcons';
+import { showNotice } from '../utils';
 
 const AREA_UNITS = [
   { key: 'Acre', labelKey: 'acre' as TranslationKey },
@@ -147,7 +148,7 @@ export default function AddCropScreen() {
 
     setIsSaving(true);
     try {
-      await addCrop({
+      const saved = await addCrop({
         name: cropName.trim(),
         plotNo: plotNo.trim() || undefined,
         sowingDate: sowingDate.trim() || getTodayFormatted(),
@@ -160,6 +161,14 @@ export default function AddCropScreen() {
         iconName: 'wheat',
       });
       handleClose();
+      if (saved.syncStatus === 'pending') {
+        showNotice(
+          'Saved Offline (Pending Sync)',
+          saved.syncError || 'Could not reach the database right now. Saved locally and will sync automatically.'
+        );
+      }
+    } catch (err: any) {
+      showNotice('Could Not Save Crop', err?.message || 'Failed to save crop to database.');
     } finally {
       setIsSaving(false);
     }

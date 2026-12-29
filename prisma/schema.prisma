@@ -303,6 +303,8 @@ model Bill {
   totalAmount   Decimal     @db.Decimal(12, 2)
   billDate      DateTime
   imageUrl      String?
+  imageData     Bytes?
+  imageMimeType String?
   rawOcrText    String?     @db.Text
   status        BillStatus  @default(VERIFIED)
   createdAt     DateTime    @default(now())

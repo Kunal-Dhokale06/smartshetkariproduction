@@ -6,6 +6,7 @@ import * as path from 'path';
 import * as fs from 'fs';
 import { env } from './config/env.config';
 import { requestLogger } from './middleware/requestLogger.middleware';
+import { idempotencyMiddleware } from './middleware/idempotency.middleware';
 import { errorHandler } from './middleware/error.middleware';
 import { notFoundHandler } from './middleware/notFound.middleware';
 import { apiRouter } from './routes/api.router';
@@ -13,24 +14,31 @@ import { apiRouter } from './routes/api.router';
 export function createApp(): Application {
   const app = express();
 
+  // Trust Render / Cloudflare reverse proxy so req.ip reflects the real client IP
+  app.set('trust proxy', 1);
+
   // Security Middleware
   app.use(helmet());
 
-  // Rate Limiting — global
+  // Rate Limiting — per client IP, generous enough for offline sync bursts, skipping health checks
   app.use(
     rateLimit({
       windowMs: env.RATE_LIMIT_WINDOW_MS,
-      max: env.RATE_LIMIT_MAX_REQUESTS,
+      max: Math.max(env.RATE_LIMIT_MAX_REQUESTS, 300),
       standardHeaders: true,
       legacyHeaders: false,
+      skip: (req) => req.path === '/api/v1/health' || req.method === 'OPTIONS',
       message: { success: false, message: 'Too many requests, please try again later.' },
     })
   );
 
-  // Rate Limiting — strict on auth routes (10 req/min)
+  // Rate Limiting — brute-force protection on login/register without blocking /auth/me hydration
   const authLimiter = rateLimit({
     windowMs: 60 * 1000,
-    max: 10,
+    max: 30,
+    standardHeaders: true,
+    legacyHeaders: false,
+    skip: (req) => req.method === 'GET' || req.method === 'OPTIONS',
     message: { success: false, message: 'Too many login attempts, please wait a minute.' },
   });
 
@@ -39,7 +47,7 @@ export function createApp(): Application {
       origin: env.CORS_ORIGIN === '*' ? true : env.CORS_ORIGIN.split(','),
       credentials: true,
       methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-      allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With'],
+      allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'X-Client-Request-Id'],
     })
   );
 
@@ -47,13 +55,14 @@ export function createApp(): Application {
   app.use(express.json({ limit: '25mb' }));
   app.use(express.urlencoded({ extended: true, limit: '25mb' }));
 
-  // Serve uploaded bill images
+  // Serve legacy local uploads if present
   const uploadsDir = path.join(process.cwd(), 'uploads');
   if (!fs.existsSync(uploadsDir)) fs.mkdirSync(uploadsDir, { recursive: true });
   app.use('/uploads', express.static(uploadsDir));
 
-  // Request Logging
+  // Request Logging & Idempotency
   app.use(requestLogger);
+  app.use('/api/v1', idempotencyMiddleware);
 
   // Base API v1 Routes
   app.use('/api/v1/auth', authLimiter);

@@ -5,6 +5,8 @@ import { useRouter } from 'expo-router';
 import { Card } from '../../components/ui/Card';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { PlotFilterBar } from '../../components/ui/PlotFilterBar';
+import { PendingSyncBanner, PendingSyncBadge } from '../../components/PendingSyncBanner';
+import { isLocalTempId } from '../../data/syncUtils';
 import { colors, spacing, fontSize, fontWeight, borderRadius } from '../../theme';
 import { useSalesStore } from '../../data/salesStore';
 import { useCropsStore } from '../../data/cropsStore';
@@ -27,6 +29,8 @@ const SaleItem = memo(
   ({ item, onDelete, formatCropName, formatUnitName, formatMarketName, deleteLabel }: SaleItemProps) => {
     const meta = getCropMeta(item.cropName);
     const CropIcon = meta.icon;
+    const isPendingSync =
+      isLocalTempId(item.id) || item.syncStatus === 'pending' || item.syncStatus === 'failed';
 
     return (
       <View style={styles.saleCard}>
@@ -37,7 +41,12 @@ const SaleItem = memo(
           </View>
 
           <View style={styles.saleDetails}>
-            <Text style={styles.cropName}>{formatCropName(item.cropName)}</Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <Text style={styles.cropName}>{formatCropName(item.cropName)}</Text>
+              {isPendingSync && (
+                <PendingSyncBadge status={item.syncStatus === 'failed' ? 'failed' : 'pending'} />
+              )}
+            </View>
             <View style={styles.metaRow}>
               <Text style={styles.qtyText}>
                 {item.quantity} {formatUnitName(item.unit)}
@@ -77,7 +86,7 @@ SaleItem.displayName = 'SaleItem';
 
 export default function SalesScreen() {
   const router = useRouter();
-  const { sales, deleteSale } = useSalesStore();
+  const { sales, pendingCount, deleteSale } = useSalesStore();
   const { crops } = useCropsStore();
   const { t } = useLanguage();
   const [selectedPlotKey, setSelectedPlotKey] = useState<string>('ALL');
@@ -216,6 +225,8 @@ export default function SalesScreen() {
         selectedPlotKey={selectedPlotKey}
         onSelectPlot={setSelectedPlotKey}
       />
+
+      <PendingSyncBanner pendingCount={pendingCount} />
 
       <FlatList
         data={filteredSales}

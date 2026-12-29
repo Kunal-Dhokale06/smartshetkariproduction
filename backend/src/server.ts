@@ -2,12 +2,18 @@ import { createApp } from './app';
 import { env } from './config/env.config';
 import { logger } from './utils/logger';
 import { connectDatabase, disconnectDatabase } from './services/prisma.service';
+import { ensureDatabaseMigrations } from './scripts/deploy-migrations';
 
 async function startServer() {
   const app = createApp();
 
   // Attempt database connection on startup
   await connectDatabase();
+
+  // Ensure pending Prisma production migrations execute strictly once per startup
+  if (env.NODE_ENV !== 'test') {
+    await ensureDatabaseMigrations();
+  }
 
   const server = app.listen(env.PORT, () => {
     logger.info(`🚀 SmartShetkari backend server running on http://localhost:${env.PORT}`);

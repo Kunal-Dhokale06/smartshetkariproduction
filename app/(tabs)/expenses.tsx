@@ -7,6 +7,8 @@ import { useRouter } from 'expo-router';
 import { Card } from '../../components/ui/Card';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { PlotFilterBar } from '../../components/ui/PlotFilterBar';
+import { PendingSyncBanner, PendingSyncBadge } from '../../components/PendingSyncBanner';
+import { isLocalTempId } from '../../data/syncUtils';
 import { colors, spacing, fontSize, fontWeight, borderRadius } from '../../theme';
 import { useExpensesStore } from '../../data/expensesStore';
 import { useCropsStore } from '../../data/cropsStore';
@@ -37,6 +39,8 @@ const ExpenseItem = memo(({ item, onDelete, getCategoryLabel, deleteLabel }: Exp
   const Icon = meta.icon;
   const cropName = item.crop || 'General';
   const cropMeta = getCropMeta(cropName);
+  const isPendingSync =
+    isLocalTempId(item.id) || item.syncStatus === 'pending' || item.syncStatus === 'failed';
 
   return (
     <View style={styles.expenseCard}>
@@ -52,6 +56,9 @@ const ExpenseItem = memo(({ item, onDelete, getCategoryLabel, deleteLabel }: Exp
           </Text>
 
           <View style={styles.expenseMeta}>
+            {isPendingSync && (
+              <PendingSyncBadge status={item.syncStatus === 'failed' ? 'failed' : 'pending'} />
+            )}
             <View style={[styles.categoryBadge, { backgroundColor: meta.bg }]}>
               <Text style={[styles.categoryBadgeText, { color: meta.color }]}>
                 {getCategoryLabel(item.category)}
@@ -91,7 +98,7 @@ ExpenseItem.displayName = 'ExpenseItem';
 
 export default function ExpensesScreen() {
   const router = useRouter();
-  const { expenses, deleteExpense } = useExpensesStore();
+  const { expenses, pendingCount, deleteExpense } = useExpensesStore();
   const { crops } = useCropsStore();
   const { t } = useLanguage();
   const [selectedPlotKey, setSelectedPlotKey] = useState<string>('ALL');
@@ -209,6 +216,8 @@ export default function ExpensesScreen() {
         selectedPlotKey={selectedPlotKey}
         onSelectPlot={setSelectedPlotKey}
       />
+
+      <PendingSyncBanner pendingCount={pendingCount} />
 
       <FlatList
         data={filteredExpenses}
