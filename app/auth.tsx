@@ -888,6 +888,27 @@ export default function AuthScreen() {
                   : '100% Secure & Encrypted Farmer Data Protection'}
               </Text>
             </View>
+
+            {/* Partner Institution Banner (Green ICAR Left, Name Center, Mandal Logo Right) */}
+            <View style={styles.partnerBannerCard}>
+              <Image
+                source={require('../assets/icar-logo.png')}
+                style={styles.partnerLogo}
+                resizeMode="contain"
+              />
+              <View style={styles.partnerTextBlock}>
+                <Text style={styles.partnerOrgText}>Gramonnati Mandal&apos;s</Text>
+                <Text style={styles.partnerTitleText}>KRISHI VIGYAN KENDRA</Text>
+                <Text style={styles.partnerLocationText}>
+                  NARAYANGAON TALUKA-JUNNAR DIST- PUNE
+                </Text>
+              </View>
+              <Image
+                source={require('../assets/kvk-logo.jpg')}
+                style={styles.partnerLogo}
+                resizeMode="contain"
+              />
+            </View>
           </Animated.View>
         </ScrollView>
       </KeyboardAvoidingView>
@@ -1170,5 +1191,50 @@ const styles = StyleSheet.create({
     fontSize: 11,
     color: colors.secondaryText,
     fontWeight: fontWeight.medium,
+  },
+  partnerBannerCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: colors.white,
+    borderRadius: borderRadius.md,
+    borderWidth: 1,
+    borderColor: '#E5E7EB',
+    marginTop: spacing.md,
+    paddingHorizontal: spacing.sm + 2,
+    paddingVertical: spacing.sm + 4,
+    gap: 8,
+    ...shadows.sm,
+  },
+  partnerLogo: {
+    width: 50,
+    height: 60,
+  },
+  partnerTextBlock: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 2,
+  },
+  partnerOrgText: {
+    fontSize: 12,
+    fontWeight: fontWeight.semibold,
+    color: '#008000',
+    textAlign: 'center',
+  },
+  partnerTitleText: {
+    fontSize: 13,
+    fontWeight: fontWeight.bold,
+    color: '#C2410C',
+    textAlign: 'center',
+    letterSpacing: 0.3,
+    marginTop: 2,
+  },
+  partnerLocationText: {
+    fontSize: 9.5,
+    fontWeight: fontWeight.semibold,
+    color: '#374151',
+    textAlign: 'center',
+    marginTop: 2,
   },
 });
