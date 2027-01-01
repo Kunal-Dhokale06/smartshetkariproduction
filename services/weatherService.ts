@@ -295,27 +295,44 @@ async function hasGrantedLocationPermission(): Promise<boolean> {
 }
 
 async function getDeviceCoords(promptForPermission = true): Promise<{ lat: number; lon: number } | null> {
-  try {
-    let status: string;
-    if (promptForPermission) {
-      const res = await Location.requestForegroundPermissionsAsync();
-      status = res.status;
-    } else {
-      const res = await Location.getForegroundPermissionsAsync();
-      status = res.status;
-    }
-    if (status === 'granted') {
-      const position = await Location.getCurrentPositionAsync({
-        accuracy: Location.Accuracy.Balanced,
-      });
-      if (position?.coords) {
-        return { lat: position.coords.latitude, lon: position.coords.longitude };
+  if (Platform.OS !== 'web') {
+    try {
+      const res = promptForPermission
+        ? await Location.requestForegroundPermissionsAsync()
+        : await Location.getForegroundPermissionsAsync();
+
+      if (res?.status === 'granted') {
+        // 1. Instant cached OS position if available within last 5 minutes
+        try {
+          const lastKnown = await Location.getLastKnownPositionAsync({
+            maxAge: 5 * 60 * 1000,
+            requiredAccuracy: 2000,
+          });
+          if (lastKnown?.coords) {
+            return { lat: lastKnown.coords.latitude, lon: lastKnown.coords.longitude };
+          }
+        } catch {
+          /* fall through to fresh fix */
+        }
+
+        // 2. Fast network/cell/Wi-Fi location fix capped at 4s so GPS never hangs
+        const pos = await Promise.race([
+          Location.getCurrentPositionAsync({
+            accuracy: Location.Accuracy.Low,
+          }),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 4000)),
+        ]);
+        if (pos?.coords) {
+          return { lat: pos.coords.latitude, lon: pos.coords.longitude };
+        }
       }
+    } catch (err) {
+      console.warn('[WeatherService] Expo Location warning:', err);
     }
-  } catch (err) {
-    console.warn('[WeatherService] Expo Location warning:', err);
+    return null;
   }
 
+  // On Web: call browser geolocation once (avoid duplicate sequential calls via expo-location + navigator)
   if (typeof navigator !== 'undefined' && navigator.geolocation) {
     if (!promptForPermission) {
       const granted = await hasGrantedLocationPermission();
@@ -325,8 +342,8 @@ async function getDeviceCoords(promptForPermission = true): Promise<{ lat: numbe
       const pos = await new Promise<GeolocationPosition>((resolve, reject) => {
         navigator.geolocation.getCurrentPosition(resolve, reject, {
           enableHighAccuracy: false,
-          timeout: 10000,
-          maximumAge: 60000,
+          timeout: 3500,
+          maximumAge: 300000,
         });
       });
       if (pos?.coords) {
@@ -582,10 +599,17 @@ export async function detectAndSaveLiveLocation(fallbackLocation?: string): Prom
   }
 
   if (!nextCoords) {
-    // GPS blocked (e.g. HTTP Chrome on LAN) and user has a registered farmer address -> let caller refresh with exact address instead of overriding with noisy ISP IP
+    // GPS blocked/unavailable and user has a registered farmer address -> refresh immediately using profile location without re-running GPS wait
     if (fallbackLocation && fallbackLocation !== 'Maharashtra, India') {
       savedUserCoords = null;
       await AsyncStorage.removeItem(USER_COORDS_CACHE_KEY).catch(() => {});
+      const weather = await refreshLiveWeather(fallbackLocation, true, null, true).catch(
+        () => globalWeatherData
+      );
+      return {
+        coords: { lat: 0, lon: 0, label: weather.location || fallbackLocation },
+        weather,
+      };
     }
     return null;
   }
@@ -607,7 +631,8 @@ const WEATHER_THROTTLE_MS = 15 * 60 * 1000; // 15 minutes
 export async function refreshLiveWeather(
   fallbackLocation?: string,
   force = false,
-  explicitCoords?: SavedUserCoords | null
+  explicitCoords?: SavedUserCoords | null,
+  skipGps = false
 ): Promise<LiveWeatherData> {
   const now = Date.now();
   const locChanged = Boolean(fallbackLocation && fallbackLocation !== lastFallbackLocationKey);
@@ -652,6 +677,15 @@ export async function refreshLiveWeather(
       lon = explicitCoords.lon;
       detectedLocationName = explicitCoords.label || fallbackLocation || 'Maharashtra, India';
       isLiveGps = true;
+    } else if (skipGps) {
+      const geocodedProfile = await geocodeLocationString(fallbackLocation);
+      if (requestId !== latestWeatherRequestId) {
+        return globalWeatherData;
+      }
+      lat = geocodedProfile.lat;
+      lon = geocodedProfile.lon;
+      detectedLocationName = geocodedProfile.name;
+      isLiveGps = false;
     } else {
       // If GPS permission is already granted (or user forced refresh), fetch fresh current GPS coords first
       const livePos = await getDeviceCoords(force);

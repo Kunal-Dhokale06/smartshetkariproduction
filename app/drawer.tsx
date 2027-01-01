@@ -171,30 +171,15 @@ export default function DrawerMenuScreen() {
 
   const handleLogout = async () => {
     if (isClosing.current || isLoggingOut.current) return;
-    isLoggingOut.current = true;
-    isClosing.current = true;
 
-    Animated.parallel([
-      Animated.timing(slideAnim, {
-        toValue: -DRAWER_WIDTH,
-        duration: 180,
-        useNativeDriver: true,
-      }),
-      Animated.timing(overlayOpacity, {
-        toValue: 0,
-        duration: 180,
-        useNativeDriver: true,
-      }),
-    ]).start(async () => {
+    // Pop the transparentModal drawer cleanly first, then clear auth so AuthGate performs one clean redirect to /auth
+    closeDrawer(async () => {
+      isLoggingOut.current = true;
       try {
         await logout();
       } catch (err) {
+        isLoggingOut.current = false;
         console.warn('Logout error:', err);
-      }
-      try {
-        router.replace('/auth');
-      } catch (err) {
-        console.warn('Logout navigation error:', err);
       }
     });
   };

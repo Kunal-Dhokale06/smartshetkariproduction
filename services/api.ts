@@ -121,14 +121,27 @@ class ApiService {
   }
 
   async logout(): Promise<void> {
-    try {
-      await this.request('/auth/logout', { method: 'POST' });
-    } catch {
-      // Ignore network errors on logout
-    } finally {
-      this.token = null;
-      this.memoryCache.clear();
-      this.inFlightRequests.clear();
+    const token = await this.getToken().catch(() => null);
+    // Clear local auth & caches immediately so UI logout never stalls on Render cold starts
+    this.token = null;
+    this.memoryCache.clear();
+    this.inFlightRequests.clear();
+
+    if (token) {
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), 3000) : null;
+      fetch(`${getApiBaseUrl()}/auth/logout`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        signal: controller?.signal,
+      })
+        .catch(() => {})
+        .finally(() => {
+          if (timer) clearTimeout(timer);
+        });
     }
   }
 

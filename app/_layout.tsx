@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Stack, useRouter, useSegments } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -33,32 +33,51 @@ function AuthGate({ children }: { children: React.ReactNode }) {
   const { isAuthenticated, isLoading } = useAuth();
   const segments = useSegments();
   const router = useRouter();
-  const [isReady, setIsReady] = useState(false);
   const [showSplash, setShowSplash] = useState(true);
+  const lastRedirectRef = useRef<string | null>(null);
 
+  const inAuthGroup = segments[0] === 'auth';
+  const routeAligned = !isLoading && (isAuthenticated ? !inAuthGroup : inAuthGroup);
+
+  // Redirect IMMEDIATELY once auth hydration completes — even while SplashScreen is still covering
   useEffect(() => {
-    // Smooth, fast branding presentation: dismiss smoothly once initial auth hydration finishes
-    if (!isLoading && !isReady) {
-      const timer = setTimeout(() => {
-        setShowSplash(false);
-        setIsReady(true);
-      }, 250);
-      return () => clearTimeout(timer);
-    }
-  }, [isLoading, isReady]);
-
-  useEffect(() => {
-    // Only perform route protection once initial splash/hydration is complete
-    if (!isReady || isLoading || showSplash) return;
-
-    const inAuthGroup = segments[0] === 'auth';
+    if (isLoading) return;
 
     if (!isAuthenticated && !inAuthGroup) {
-      router.replace('/auth');
+      if (lastRedirectRef.current !== '/auth') {
+        lastRedirectRef.current = '/auth';
+        if (router.canDismiss?.()) {
+          try {
+            router.dismissAll();
+          } catch {
+            /* ignore if root stack has nothing to dismiss */
+          }
+        }
+        router.replace('/auth');
+      }
     } else if (isAuthenticated && inAuthGroup) {
-      router.replace('/(tabs)');
+      if (lastRedirectRef.current !== '/(tabs)') {
+        lastRedirectRef.current = '/(tabs)';
+        router.replace('/(tabs)');
+      }
+    } else {
+      lastRedirectRef.current = null;
     }
-  }, [isAuthenticated, isLoading, isReady, showSplash, segments]);
+  }, [isAuthenticated, isLoading, inAuthGroup, segments, router]);
+
+  // Dismiss SplashScreen ONLY after route is already aligned so Dashboard never flashes when logged out
+  useEffect(() => {
+    if (!showSplash || isLoading) return;
+
+    if (routeAligned) {
+      const timer = setTimeout(() => setShowSplash(false), 150);
+      return () => clearTimeout(timer);
+    }
+
+    // Safety guard so splash never blocks indefinitely if segments take longer to settle
+    const fallback = setTimeout(() => setShowSplash(false), 1200);
+    return () => clearTimeout(fallback);
+  }, [showSplash, isLoading, routeAligned]);
 
   return (
     <View style={styles.rootContainer}>
@@ -160,5 +179,6 @@ export default function RootLayout() {
 const styles = StyleSheet.create({
   rootContainer: {
     flex: 1,
+    backgroundColor: colors.background,
   },
 });

@@ -39,7 +39,7 @@ import { syncWithBackend as syncExpenses } from '../../data/expensesStore';
 import { syncWithBackend as syncSales } from '../../data/salesStore';
 import { syncDiaryWithBackend as syncDiary } from '../../services/diaryStorage';
 import { LanguageSelectorModal } from '../../components/LanguageSelectorModal';
-import { safeNavigate } from '../../utils';
+import { safeNavigate, confirmAction } from '../../utils';
 
 export default function SettingsScreen() {
   const router = useRouter();
@@ -118,26 +118,18 @@ export default function SettingsScreen() {
     } else if (title === 'Language' || title === t('language')) {
       setLangModalVisible(true);
     } else if (title === 'Logout' || title === t('logout')) {
-      Alert.alert(
+      confirmAction(
         t('confirmLogoutTitle'),
         t('confirmLogoutMsg'),
-        [
-          { text: t('cancel'), style: 'cancel' },
-          {
-            text: t('logout'),
-            style: 'destructive',
-            onPress: async () => {
-              try {
-                await logout();
-              } catch (err) {
-                console.warn('Logout error:', err);
-              }
-              try {
-                router.replace('/auth');
-              } catch (_) {}
-            },
-          },
-        ]
+        async () => {
+          try {
+            await logout();
+          } catch (err) {
+            console.warn('Logout error:', err);
+          }
+        },
+        t('cancel'),
+        t('logout')
       );
     } else {
       setInfoModal({

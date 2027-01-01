@@ -191,35 +191,33 @@ export async function registerUser(payload: {
 }
 
 export async function logoutUser(): Promise<void> {
-  globalLoading = true;
+  const oldUserId = globalUser?.id;
+
+  // Fire-and-forget server logout so offline / sleeping Render never blocks or white-screens UI
+  api.logout().catch(() => {});
+
+  globalToken = null;
+  globalUser = null;
+  globalError = null;
+  globalLoading = false;
+  api.setAuthHeader(null);
+
+  await AsyncStorage.multiRemove([
+    TOKEN_STORAGE_KEY,
+    USER_STORAGE_KEY,
+    LOCATION_PROMPT_PENDING_KEY,
+  ]).catch(() => {});
+  clearSavedLocationCoords().catch(() => {});
+
+  // Clear in-memory stores and user cache in background
+  Promise.allSettled([
+    resetCropsForUser(oldUserId, true),
+    resetExpensesForUser(oldUserId, true),
+    resetSalesForUser(oldUserId, true),
+    resetDiaryForUser(oldUserId, true),
+  ]).catch(() => {});
+
   notify();
-
-  try {
-    await api.logout().catch(() => {});
-  } finally {
-    const oldUserId = globalUser?.id;
-    globalToken = null;
-    globalUser = null;
-    globalError = null;
-    api.setAuthHeader(null);
-
-    await AsyncStorage.multiRemove([
-      TOKEN_STORAGE_KEY,
-      USER_STORAGE_KEY,
-    ]).catch(() => {});
-    clearSavedLocationCoords().catch(() => {});
-
-    // Clear in-memory stores and user cache in background without delaying auth transition
-    Promise.allSettled([
-      resetCropsForUser(oldUserId, true),
-      resetExpensesForUser(oldUserId, true),
-      resetSalesForUser(oldUserId, true),
-      resetDiaryForUser(oldUserId, true),
-    ]).catch(() => {});
-
-    globalLoading = false;
-    notify();
-  }
 }
 
 export async function refreshCurrentUser(): Promise<AuthUser | null> {

@@ -56,25 +56,24 @@ export default function DashboardScreen() {
   }, [user?.village, user?.taluka, user?.district]);
 
   const handleAllowLocation = async () => {
-    setIsDetectingLocation(true);
-    try {
-      await AsyncStorage.removeItem(LOCATION_PROMPT_PENDING_KEY).catch(() => {});
-      const fallbackLoc = getFarmerLocationFallback();
-      const detected = await detectAndSaveLiveLocation(fallbackLoc);
-      if (!detected) {
-        await refreshLiveWeather(fallbackLoc, true);
-      }
-      setLocationPopupVisible(false);
-    } finally {
-      setIsDetectingLocation(false);
-    }
+    setLocationPopupVisible(false);
+    await AsyncStorage.removeItem(LOCATION_PROMPT_PENDING_KEY).catch(() => {});
+    const fallbackLoc = getFarmerLocationFallback();
+    detectAndSaveLiveLocation(fallbackLoc)
+      .then((detected) => {
+        if (!detected) {
+          return refreshLiveWeather(fallbackLoc, true, null, true);
+        }
+        return detected.weather;
+      })
+      .catch(() => {});
   };
 
   const handleSkipLocation = async () => {
+    setLocationPopupVisible(false);
     await AsyncStorage.removeItem(LOCATION_PROMPT_PENDING_KEY).catch(() => {});
     await clearSavedLocationCoords().catch(() => {});
-    setLocationPopupVisible(false);
-    refreshLiveWeather(getFarmerLocationFallback(), true).catch(() => {});
+    refreshLiveWeather(getFarmerLocationFallback(), true, null, true).catch(() => {});
   };
 
   const activeCropsCount = useMemo(

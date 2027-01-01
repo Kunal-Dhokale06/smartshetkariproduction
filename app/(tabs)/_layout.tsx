@@ -4,6 +4,7 @@ import { Slot, useRouter, usePathname } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { BottomBar } from '../../components/BottomBar';
 import { colors } from '../../theme';
+import { useAuth } from '../../data/authStore';
 
 const VALID_TAB_NAMES = new Set([
   'index',
@@ -37,6 +38,7 @@ function normalizeTabPath(path: string): string {
 export default function TabsLayout() {
   const router = useRouter();
   const pathname = usePathname();
+  const { isAuthenticated, isLoading } = useAuth();
   const tabHistoryRef = useRef<string[]>(['/(tabs)']);
 
   // Track tab navigation history for smooth Android Back navigation
@@ -92,6 +94,10 @@ export default function TabsLayout() {
     const subscription = BackHandler.addEventListener('hardwareBackPress', onBackPress);
     return () => subscription.remove();
   }, [pathname, router]);
+
+  if (isLoading || !isAuthenticated) {
+    return <View style={styles.safeArea} />;
+  }
 
   return (
     <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
