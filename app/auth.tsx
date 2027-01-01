@@ -889,25 +889,28 @@ export default function AuthScreen() {
               </Text>
             </View>
 
-            {/* Partner Institution Banner (Green ICAR Left, Name Center, Mandal Logo Right) */}
+            {/* Partner Institution Banner (Supported By + Green ICAR Left, Name Center, Mandal Logo Right) */}
             <View style={styles.partnerBannerCard}>
-              <Image
-                source={require('../assets/icar-logo.png')}
-                style={styles.partnerLogo}
-                resizeMode="contain"
-              />
-              <View style={styles.partnerTextBlock}>
-                <Text style={styles.partnerOrgText}>Gramonnati Mandal&apos;s</Text>
-                <Text style={styles.partnerTitleText}>KRISHI VIGYAN KENDRA</Text>
-                <Text style={styles.partnerLocationText}>
-                  NARAYANGAON TALUKA-JUNNAR DIST- PUNE
-                </Text>
+              <Text style={styles.supportedByText}>Supported By</Text>
+              <View style={styles.partnerBannerRow}>
+                <Image
+                  source={require('../assets/icar-logo.png')}
+                  style={styles.partnerLogo}
+                  resizeMode="contain"
+                />
+                <View style={styles.partnerTextBlock}>
+                  <Text style={styles.partnerOrgText}>Gramonnati Mandal&apos;s</Text>
+                  <Text style={styles.partnerTitleText}>KRISHI VIGYAN KENDRA</Text>
+                  <Text style={styles.partnerLocationText}>
+                    NARAYANGAON TALUKA-JUNNAR DIST- PUNE
+                  </Text>
+                </View>
+                <Image
+                  source={require('../assets/kvk-logo.jpg')}
+                  style={styles.partnerLogo}
+                  resizeMode="contain"
+                />
               </View>
-              <Image
-                source={require('../assets/kvk-logo.jpg')}
-                style={styles.partnerLogo}
-                resizeMode="contain"
-              />
             </View>
           </Animated.View>
         </ScrollView>
@@ -1193,9 +1196,6 @@ const styles = StyleSheet.create({
     fontWeight: fontWeight.medium,
   },
   partnerBannerCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
     backgroundColor: colors.white,
     borderRadius: borderRadius.md,
     borderWidth: 1,
@@ -1203,8 +1203,22 @@ const styles = StyleSheet.create({
     marginTop: spacing.md,
     paddingHorizontal: spacing.sm + 2,
     paddingVertical: spacing.sm + 4,
-    gap: 8,
     ...shadows.sm,
+  },
+  supportedByText: {
+    fontSize: 11,
+    fontWeight: fontWeight.bold,
+    color: colors.secondaryText,
+    textAlign: 'center',
+    letterSpacing: 0.6,
+    textTransform: 'uppercase',
+    marginBottom: spacing.xs + 2,
+  },
+  partnerBannerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
   },
   partnerLogo: {
     width: 50,
